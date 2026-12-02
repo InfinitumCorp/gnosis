@@ -132,7 +132,7 @@
 
   function applyEdition(cfg) {
     edition = cfg;
-    $('edition-name').textContent = `{GNOSIS}™ ${cfg.name} · Exposure intelligence`;
+    $('edition-name').textContent = `${cfg.name.replace('{GNOSIS}', '{GNOSIS}™')} · Exposure intelligence`;
     if (cfg.tagline) $('lede').textContent = `${cfg.tagline} In about a minute, {GNOSIS} reads your public cyber exposure and the ${cfg.narrativeLabel.toLowerCase()} around you, grades both, and tells you what to fix first.`;
     if (!cfg.publicSeals) $('seal-action').remove();
     if (cfg.cta) { $('cta-link').textContent = cfg.cta.label; $('cta-link').href = cfg.cta.href; } else $('cta-action').remove();
