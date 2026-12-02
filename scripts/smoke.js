@@ -33,10 +33,12 @@ try {
       check((await fetch(base + '/api/scan?domain=example.mil')).status === 401, 'military: scan requires Cumulus://ID sign-in');
       check((await fetch(base + '/api/seal?domain=example.mil')).status === 404, 'military: no public seals');
       check(cfg.plans.length === 0 && cfg.requireSignIn && cfg.scopeLocked, 'military: no pricing, sign-in and scope lock advertised');
+      check(/cumulus-bar\.js/.test(html) && /data-cumulus-bar/.test(html), 'military: Cumulus://ID sign-in kept');
     } else {
       check(/amplitude-key" content="test-public-key/.test(html), `${ed}: Amplitude public key injected`);
       check(/api2\.amplitude\.com/.test(csp), `${ed}: CSP allows only Amplitude's two API hosts beyond self`);
       check(cfg.plans.length > 0, `${ed}: ${cfg.plans.length} plans`);
+      check(!/data-signin|cumulus-bar|Sign in/i.test(html), `${ed}: no sign-in on the page`);
       check((await fetch(base + '/api/scan?domain=localhost')).status === 400, `${ed}: rejects internal names`);
       check((await fetch(base + '/api/seal?domain=nothing-scanned.com')).status === 404, `${ed}: seal requires a recent scan`);
     }

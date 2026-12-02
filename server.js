@@ -84,6 +84,8 @@ async function serveStatic(res, path) {
         .replace('<html lang="en">', `<html lang="en" data-edition="${EDITION.id}">`);
       // Editions without analytics (MIL) never ship the Amplitude SDK at all.
       if (!EDITION.analytics) html = html.replace(/^\s*<(script|meta)[^>]*amplitude[^>]*>(<\/script>)?\s*$/gim, '');
+      // Public editions have no sign-in: drop the Cumulus://ID bar, its script and the footer line.
+      if (!EDITION.requireSignIn) html = html.replace(/<(script|div|span)\b[^>]*\bdata-signin\b[^>]*>[^<]*<\/\1>\s*/g, '');
       data = Buffer.from(html);
     } else if (!EDITION.analytics && /amplitude/.test(rel)) {
       return send(res, 404, 'Not found');

@@ -116,18 +116,12 @@
     $('seal-out').hidden = false;
   });
 
-  // Paid plans need a Cumulus://ID. Billing is not live yet, so this records interest after sign-in.
+  // Billing is not live yet: paid plans go to Infinitum's contact section (no sign-in on the public editions).
   function planButton(plan) {
     if (plan.action === 'scan') return el('a', { class: 'btn', href: '#scan', text: 'Run a scan' });
-    if (plan.action === 'contact') return el('a', { class: 'btn', href: 'https://infinitumcorporation.ai/', target: '_blank', rel: 'noopener', text: 'Contact us' });
-    const b = el('button', { class: `btn${plan.featured ? ' primary' : ''}`, type: 'button', text: 'Get early access' });
-    b.addEventListener('click', () => {
-      const id = window.CumulusID;
-      if (!id?.profile?.()) { setStatus('plan-status', 'Sign in or create your Cumulus://ID to reserve early access.'); id?.signIn?.(); return; }
-      try { localStorage.setItem('gnosis:plan', plan.id); } catch { /* private mode */ }
-      setStatus('plan-status', `You're on the early-access list for {GNOSIS} ${plan.name}. We'll write to your @cumuluscloud.app address.`);
-    });
-    return b;
+    const contact = 'https://infinitumcorporation.ai/#contact';
+    if (plan.action === 'contact') return el('a', { class: 'btn', href: contact, target: '_blank', rel: 'noopener', text: 'Contact us' });
+    return el('a', { class: `btn${plan.featured ? ' primary' : ''}`, href: contact, target: '_blank', rel: 'noopener', text: 'Get early access' });
   }
 
   function applyEdition(cfg) {
