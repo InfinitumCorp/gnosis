@@ -1,4 +1,5 @@
 // {GNOSIS}™ by Infinitum Corporation. Zero-dependency Node server: static app + scan API + Readiness Seal.
+import './src/env.js'; // must stay first: cleans GNOSIS_* settings before other modules read them
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';

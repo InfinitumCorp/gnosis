@@ -7,6 +7,14 @@ import { currentEdition, inScope, allowedDomains, publicConfig, EDITIONS } from 
 import { audit, verifyAudit, _resetAuditForTests } from '../src/audit.js';
 import { whoIs, userinfoUrl } from '../src/auth.js';
 import { parseAnswer } from '../src/scan/resolve.js';
+import { cleanEnv } from '../src/env.js';
+
+test('GNOSIS_* settings lose a stray byte-order mark and whitespace', () => {
+  const env = cleanEnv({ GNOSIS_PUBLIC_ORIGIN: '﻿https://gnosis.example\r\n', GNOSIS_EDITION: ' military ', OTHER: '﻿keep' });
+  assert.equal(env.GNOSIS_PUBLIC_ORIGIN, 'https://gnosis.example');
+  assert.equal(env.GNOSIS_EDITION, 'military');
+  assert.equal(env.OTHER, '﻿keep', 'only GNOSIS_* is touched');
+});
 
 test('editions: civilian, business and military have the right guard rails', () => {
   assert.equal(currentEdition({}).id, 'business');
