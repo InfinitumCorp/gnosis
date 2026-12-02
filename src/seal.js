@@ -1,0 +1,70 @@
+// The {GNOSIS} Readiness Seal: a signed, tamper-evident summary of a scan that an organization can
+// show customers, insurers or a board, and anyone can verify. Ed25519 signatures over canonical JSON.
+// The seal digest is the hook for anchoring on $Firmament Network™ later (no chain writes here).
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
+
+let keys = null;
+
+// GNOSIS_SEAL_KEY holds a PKCS#8 PEM (or its base64). Without it, a per-process development key is used
+// and seals stop verifying on restart: fine for local work, never for production.
+export function sealKeys() {
+  if (keys) return keys;
+  const raw = process.env.GNOSIS_SEAL_KEY;
+  if (raw) {
+    const pem = raw.includes('BEGIN') ? raw : Buffer.from(raw, 'base64').toString('utf8');
+    const privateKey = createPrivateKey(pem);
+    keys = { privateKey, publicKey: createPublicKey(privateKey), dev: false };
+  } else {
+    const kp = generateKeyPairSync('ed25519');
+    keys = { ...kp, dev: true };
+  }
+  keys.kid = createHash('sha256').update(keys.publicKey.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16);
+  return keys;
+}
+
+export function canonical(v) {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
+  return JSON.stringify(v);
+}
+
+export function sealPayload(scan) {
+  return {
+    v: 1,
+    product: '{GNOSIS}',
+    domain: scan.domain,
+    scannedAt: scan.scannedAt,
+    grade: scan.overall.grade,
+    score: scan.overall.score,
+    self: scan.pillars.self.grade,
+    enemy: scan.pillars.enemy.grade,
+    checks: Object.values(scan.sections).flatMap((s) => s.findings).filter((f) => f.weight).map((f) => `${f.id}:${f.status}`).sort(),
+  };
+}
+
+export function issueSeal(scan) {
+  const k = sealKeys();
+  const payload = sealPayload(scan);
+  const body = Buffer.from(canonical(payload));
+  const digest = createHash('sha256').update(body).digest('hex');
+  const sig = sign(null, body, k.privateKey).toString('base64url');
+  return { payload, digest, sig, kid: k.kid, dev: k.dev };
+}
+
+export function verifySeal(seal) {
+  try {
+    const k = sealKeys();
+    if (!seal || seal.kid !== k.kid) return { valid: false, reason: 'Signed by an unknown key.' };
+    const body = Buffer.from(canonical(seal.payload));
+    if (createHash('sha256').update(body).digest('hex') !== seal.digest) return { valid: false, reason: 'The seal contents were changed.' };
+    const ok = verify(null, body, k.publicKey, Buffer.from(seal.sig, 'base64url'));
+    if (!ok) return { valid: false, reason: 'The signature does not match.' };
+    const ageDays = (Date.now() - Date.parse(seal.payload.scannedAt)) / 86400000;
+    return { valid: true, stale: ageDays > 30, ageDays: Math.floor(ageDays) };
+  } catch {
+    return { valid: false, reason: 'The seal could not be read.' };
+  }
+}
+
+export const encodeSeal = (seal) => Buffer.from(JSON.stringify(seal)).toString('base64url');
+export const decodeSeal = (s) => { try { return JSON.parse(Buffer.from(String(s), 'base64url').toString('utf8')); } catch { return null; } };

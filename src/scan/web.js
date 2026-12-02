@@ -1,0 +1,128 @@
+// The public website: TLS certificate, HTTPS redirect, security headers, security.txt.
+// Only the home page, its redirect and /.well-known/security.txt are requested: the same pages any visitor sees.
+import tls from 'node:tls';
+import { assertPublicHost, finding, UA, withTimeout } from './util.js';
+
+function certInfo(host) {
+  return new Promise((resolve, reject) => {
+    const sock = tls.connect({ host, port: 443, servername: host, timeout: 8000, rejectUnauthorized: false }, () => {
+      const c = sock.getPeerCertificate();
+      const out = {
+        authorized: sock.authorized,
+        authError: sock.authorizationError ? String(sock.authorizationError) : null,
+        protocol: sock.getProtocol(),
+        issuer: c?.issuer?.O || c?.issuer?.CN || null,
+        validTo: c?.valid_to ? new Date(c.valid_to).toISOString() : null,
+        altNames: (c?.subjectaltname || '').split(',').map((s) => s.trim().replace(/^DNS:/, '')).filter(Boolean),
+      };
+      sock.end();
+      resolve(out);
+    });
+    sock.on('timeout', () => { sock.destroy(); reject(new Error('TLS timed out')); });
+    sock.on('error', reject);
+  });
+}
+
+async function get(url, { redirect = 'manual' } = {}) {
+  if (redirect !== 'follow') {
+    return fetch(url, { redirect: 'manual', headers: { 'user-agent': UA, accept: 'text/html,*/*' }, signal: AbortSignal.timeout(10000) });
+  }
+  // Follow redirects by hand so every hop is checked against private address space (SSRF guard).
+  let u = new URL(url);
+  for (let hop = 0; hop < 5; hop++) {
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('unsupported redirect');
+    await assertPublicHost(u.hostname);
+    const r = await fetch(u, { redirect: 'manual', headers: { 'user-agent': UA, accept: 'text/html,*/*' }, signal: AbortSignal.timeout(10000) });
+    const loc = r.headers.get('location');
+    if (r.status >= 300 && r.status < 400 && loc) { u = new URL(loc, u); continue; }
+    return r;
+  }
+  throw new Error('too many redirects');
+}
+
+export const HEADER_CHECKS = [
+  ['strict-transport-security', 'HSTS', 'Browsers can be tricked into plain HTTP on first visit.', 'Send Strict-Transport-Security: max-age=31536000; includeSubDomains.', 2],
+  ['content-security-policy', 'Content-Security-Policy', 'No CSP: one injected script can read every page.', 'Add a Content-Security-Policy, starting in report-only mode.', 2],
+  ['x-content-type-options', 'X-Content-Type-Options', 'Browsers may guess file types and run uploads as scripts.', 'Send X-Content-Type-Options: nosniff.', 1],
+  ['referrer-policy', 'Referrer-Policy', 'Full page URLs leak to every third-party site you link to.', 'Send Referrer-Policy: strict-origin-when-cross-origin.', 1],
+  ['permissions-policy', 'Permissions-Policy', 'Embedded content may ask for camera, microphone or location.', 'Send a Permissions-Policy that disables features you do not use.', 0.5],
+];
+
+export async function scanWeb(domain) {
+  const out = [];
+  const facts = { host: domain };
+  try {
+    await assertPublicHost(domain);
+  } catch (e) {
+    out.push(finding('web.reach', 'Website reachable', 'info', `Website checks skipped: ${e.message}.`, null, 0));
+    return { findings: out, facts };
+  }
+
+  // TLS certificate
+  let cert = null;
+  try { cert = await withTimeout(certInfo(domain), 9000, 'TLS'); } catch (e) { facts.tlsError = e.message; }
+  if (!cert) {
+    out.push(finding('web.tls', 'HTTPS certificate', 'fail', 'No HTTPS service answered on port 443.', 'Serve the site over HTTPS with a valid certificate.', 3));
+  } else {
+    facts.tls = cert;
+    const days = cert.validTo ? Math.floor((Date.parse(cert.validTo) - Date.now()) / 86400000) : null;
+    if (!cert.authorized) out.push(finding('web.tls', 'HTTPS certificate', 'fail', `The certificate is not trusted (${cert.authError}).`, 'Install a certificate from a public CA that covers this hostname.', 3));
+    else if (days !== null && days < 14) out.push(finding('web.tls', 'HTTPS certificate', 'warn', `Trusted, but it expires in ${days} day(s).`, 'Renew now and automate renewal.', 3));
+    else out.push(finding('web.tls', 'HTTPS certificate', 'pass', `Trusted certificate from ${cert.issuer || 'a public CA'}, valid for ${days} more days.`, null, 3));
+    if (cert.protocol && /TLSv1(\.1)?$/.test(cert.protocol)) out.push(finding('web.tlsver', 'Modern TLS', 'fail', `Negotiated ${cert.protocol}, which is deprecated.`, 'Disable TLS 1.0 and 1.1.', 2));
+    else if (cert.protocol) out.push(finding('web.tlsver', 'Modern TLS', 'pass', `Negotiated ${cert.protocol}.`, null, 1));
+  }
+
+  // HTTP -> HTTPS
+  try {
+    const r = await get(`http://${domain}/`);
+    const loc = r.headers.get('location') || '';
+    out.push(r.status >= 300 && r.status < 400 && loc.startsWith('https://')
+      ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', `Plain HTTP redirects (${r.status}) to HTTPS.`, null, 1)
+      : finding('web.redirect', 'HTTP upgrades to HTTPS', 'warn', `Plain HTTP answered ${r.status} without redirecting to HTTPS.`, 'Redirect every http:// request to https://.', 1));
+  } catch { out.push(finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', 'Port 80 did not answer (fine if HSTS preload covers you).', null, 0)); }
+
+  // Security headers on the home page (follow redirects, but only to public hosts).
+  if (cert) {
+    try {
+      const r = await get(`https://${domain}/`, { redirect: 'follow' });
+      const h = r.headers;
+      facts.status = r.status;
+      facts.server = h.get('server') || null;
+      facts.poweredBy = h.get('x-powered-by') || null;
+      for (const [name, label, risk, fix, w] of HEADER_CHECKS) {
+        const v = h.get(name);
+        if (name === 'strict-transport-security' && v) {
+          const age = Number((v.match(/max-age=(\d+)/i) || [])[1] || 0);
+          out.push(age >= 15552000
+            ? finding(`web.h.${name}`, label, 'pass', `Present (max-age ${Math.round(age / 86400)} days).`, null, w)
+            : finding(`web.h.${name}`, label, 'warn', `Present but max-age is only ${Math.round(age / 86400)} days.`, 'Raise max-age to at least 180 days.', w));
+          continue;
+        }
+        if (name === 'content-security-policy' && !v && h.get('content-security-policy-report-only')) {
+          out.push(finding(`web.h.${name}`, label, 'warn', 'CSP is report-only, so nothing is blocked yet.', 'Enforce the policy once reports are clean.', w));
+          continue;
+        }
+        out.push(v ? finding(`web.h.${name}`, label, 'pass', 'Present.', null, w) : finding(`web.h.${name}`, label, w >= 2 ? 'fail' : 'warn', risk, fix, w));
+      }
+      const frame = h.get('x-frame-options') || /frame-ancestors/i.test(h.get('content-security-policy') || '');
+      out.push(frame ? finding('web.h.frame', 'Clickjacking protection', 'pass', 'Framing is restricted.', null, 1)
+        : finding('web.h.frame', 'Clickjacking protection', 'warn', 'Any site can frame these pages and trick clicks.', "Send X-Frame-Options: DENY or CSP frame-ancestors 'self'.", 1));
+      if (facts.poweredBy || /\d/.test(facts.server || '')) {
+        out.push(finding('web.banner', 'Software version disclosure', 'warn', `Headers reveal ${[facts.server, facts.poweredBy].filter(Boolean).join(' / ')}, which tells attackers what to target.`, 'Remove version numbers from Server and X-Powered-By.', 0.5));
+      }
+    } catch (e) {
+      out.push(finding('web.headers', 'Security headers', 'info', `The home page could not be read (${e.message}).`, null, 0));
+    }
+
+    try {
+      const r = await get(`https://${domain}/.well-known/security.txt`, { redirect: 'follow' });
+      const body = r.ok ? (await r.text()).slice(0, 4000) : '';
+      out.push(r.ok && /^contact:/im.test(body)
+        ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'pass', 'Researchers know where to report problems.', null, 1)
+        : finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'No security.txt: people who find a hole in your systems have no safe way to tell you.', 'Publish /.well-known/security.txt with Contact and Expires.', 1));
+    } catch { /* ignore */ }
+  }
+
+  return { findings: out, facts };
+}

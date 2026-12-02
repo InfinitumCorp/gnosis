@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{GNOSIS}™ · Know the enemy. Know yourself.</title>
+  <meta name="description" content="{GNOSIS}™ by Infinitum Corporation: see your organization the way an attacker and a short-seller see it, in sixty seconds. Cyber exposure and narrative exposure, one grade, a board-ready brief and a verifiable Readiness Seal.">
+  <meta name="amplitude-key" content="%%AMPLITUDE_KEY%%">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css?v=3">
+  <script src="/amplitude.vendor.js" defer></script>
+  <script src="/amplitude-boot.js" defer></script>
+  <script src="/cumulus-bar.js" data-client="%%CID_CLIENT%%" data-issuer="%%CID_ISSUER%%" data-product="gnosis" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="home" href="/" aria-label="{GNOSIS} by Infinitum Corporation, home"><img src="/infinitum-logo.png" width="188" height="28" alt="Infinitum Corporation"><span class="mark">{GNOSIS}<sup>™</sup></span></a>
+    <nav class="nav"><a href="#scan">Scan</a><a href="#how">How it works</a><a href="#plans">Plans</a><a href="https://infinitumcorporation.ai/" rel="noopener">Infinitum Corporation</a></nav>
+    <div data-cumulus-bar class="bar"></div>
+  </header>
+
+  <main>
+    <section class="hero" id="scan">
+      <div class="hero-context"><span id="edition-name">{GNOSIS}™ · Exposure intelligence</span><span>Infinitum Corporation · Washington, D.C.</span></div>
+      <h1><span>Know the enemy.</span><span>Know yourself.</span></h1>
+      <p class="quote">“If you know the enemy and know yourself, you need not fear the result of a hundred battles.” <cite>Sun Tzu, The Art of War</cite></p>
+      <p class="lede" id="lede">See your organization the way an attacker and a short-seller see it. In about sixty seconds, {GNOSIS} reads your public cyber exposure and the narratives forming around you, grades both, and tells you what to fix first.</p>
+      <form id="scan-form" class="scan" autocomplete="off">
+        <label class="field"><span>Your domain</span><input id="domain" name="domain" inputmode="url" placeholder="yourcompany.com" required aria-describedby="scan-note"></label>
+        <label class="field narrow"><span>Organization name <em>(optional)</em></span><input id="name" name="name" placeholder="Used for news coverage"></label>
+        <button class="btn primary" type="submit" id="go">Run exposure scan</button>
+      </form>
+      <p id="scan-note" class="note">Passive and public only: DNS, certificates, your home page headers, certificate-transparency logs and the global news index. No port scans, no logins, nothing an ordinary visitor could not see.</p>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="report" class="report" hidden>
+      <div class="report-head">
+        <div>
+          <p class="eyebrow">Exposure report</p>
+          <h2 id="r-domain"></h2>
+          <p id="r-meta" class="meta"></p>
+        </div>
+        <div class="overall"><div id="r-grade" class="grade"></div><div id="r-score" class="score"></div></div>
+      </div>
+
+      <div class="pillars">
+        <article class="pillar"><p class="eyebrow">Know yourself</p><h3>Cyber exposure</h3><div class="pgrade" id="p-self"></div><p class="desc">Website, email impersonation, DNS and the attack surface visible in public logs.</p></article>
+        <article class="pillar"><p class="eyebrow">Know the enemy</p><h3>Narrative exposure</h3><div class="pgrade" id="p-enemy"></div><p class="desc">What the world's news is saying, its tone, sudden surges, and how much of it is a risk story.</p></article>
+      </div>
+
+      <div class="block">
+        <h3 class="section-title">Fix these first</h3>
+        <ol id="r-priorities" class="priorities"></ol>
+      </div>
+
+      <div class="block narrative" id="r-narrative"></div>
+
+      <div class="block"><h3 class="section-title">Every check</h3><div id="r-sections" class="sections"></div></div>
+
+      <div class="block actions noprint">
+        <article class="action" id="seal-action">
+          <h3>Readiness Seal</h3>
+          <p>A signed, tamper-evident record of this scan. Show it to customers, insurers or your board; anyone can verify it.</p>
+          <button class="btn" type="button" id="seal-btn">Issue Readiness Seal</button>
+          <div id="seal-out" class="seal-out" hidden>
+            <img id="seal-img" alt="{GNOSIS} Readiness Seal badge" width="300" height="64">
+            <label class="field"><span>Embed on your site</span><textarea id="seal-embed" rows="3" readonly></textarea></label>
+            <a id="seal-verify" class="link" target="_blank" rel="noopener">Open the public verification page</a>
+          </div>
+        </article>
+        <article class="action">
+          <h3>Board brief</h3>
+          <p>A one-page brief of this report, ready to print or save as PDF for leadership.</p>
+          <button class="btn" type="button" id="print-btn">Print board brief</button>
+        </article>
+        <article class="action dark" id="cta-action">
+          <h3>Hand it to Infinitum</h3>
+          <p>We consult. We build. We deliver. Infinitum closes the gaps for you, from email lock-down to a Reflexive Capital Warfare™ exposure assessment.</p>
+          <a class="btn primary" id="cta-link" href="https://infinitumcorporation.ai/" target="_blank" rel="noopener">Talk to Infinitum</a>
+        </article>
+      </div>
+    </section>
+
+    <section class="how" id="how">
+      <p class="eyebrow">How it works</p>
+      <h2>One grade for both sides of the contest.</h2>
+      <div class="cols">
+        <div><h3><span>01</span>Know yourself</h3><p>Email spoofing defenses (SPF, DMARC, MTA-STS), HTTPS and certificate health, browser security headers, DNSSEC and CAA, and every forgotten staging or admin host that certificate-transparency logs reveal to attackers.</p></div>
+        <div><h3><span>02</span>Know the enemy</h3><p>Thirty days of global news coverage: volume, tone, surges above your baseline, and the share of headlines carrying risk language, the early signals behind RiskFab™ and DoubtSprout™ campaigns.</p></div>
+        <div><h3><span>03</span>Act</h3><p>A ranked fix list, a board-ready brief, and a verifiable Readiness Seal. When it needs people, Infinitum takes the project from assessment to handover.</p></div>
+      </div>
+    </section>
+
+    <section class="plans" id="plans">
+      <p class="eyebrow">Plans</p>
+      <h2>Start free. Stay ahead.</h2>
+      <div class="grid" id="plans-grid"></div>
+      <p id="plan-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <img src="/infinitum-logo.png" width="188" height="28" alt="Infinitum Corporation">
+    <span>{GNOSIS}™ is a product of Infinitum Corporation®, Washington, D.C.</span>
+    <span>Sign in with your Cumulus://ID™.</span>
+  </footer>
+</body>
+</html>

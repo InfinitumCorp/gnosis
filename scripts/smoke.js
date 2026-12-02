@@ -1,0 +1,49 @@
+// Starts each edition on its own port and checks the behaviour that differs between them.
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const editions = [['civilian', 8781], ['business', 8782], ['military', 8783]];
+const procs = [];
+let failed = 0;
+const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) failed++; };
+
+for (const [ed, port] of editions) {
+  procs.push(spawn(process.execPath, ['server.js'], {
+    cwd: root, stdio: 'ignore',
+    env: { ...process.env, PORT: String(port), GNOSIS_EDITION: ed, GNOSIS_ALLOWED_DOMAINS: 'example.mil', GNOSIS_AMPLITUDE_KEY: 'test-public-key-0123456789', GNOSIS_AUDIT_FILE: `smoke-${ed}.jsonl` },
+  }));
+}
+await new Promise((r) => setTimeout(r, 1500));
+
+try {
+  for (const [ed, port] of editions) {
+    const base = `http://localhost:${port}`;
+    const home = await fetch(base + '/');
+    const html = await home.text();
+    const csp = home.headers.get('content-security-policy') || '';
+    const cfg = await (await fetch(base + '/api/config')).json();
+    check(home.status === 200 && html.includes(`data-edition="${ed}"`), `${ed}: home page served with edition marker`);
+    check(cfg.id === ed, `${ed}: /api/config reports ${cfg.id}`);
+    check(/default-src 'self'/.test(csp) && /frame-ancestors 'none'/.test(csp), `${ed}: strict CSP`);
+    if (ed === 'military') {
+      check(!/amplitude/i.test(html), 'military: no Amplitude in the page');
+      check(!/amplitude/.test(csp), 'military: no Amplitude hosts in CSP');
+      check((await fetch(base + '/amplitude.vendor.js')).status === 404, 'military: Amplitude SDK not served');
+      check((await fetch(base + '/api/scan?domain=example.mil')).status === 401, 'military: scan requires Cumulus://ID sign-in');
+      check((await fetch(base + '/api/seal?domain=example.mil')).status === 404, 'military: no public seals');
+      check(cfg.plans.length === 0 && cfg.requireSignIn && cfg.scopeLocked, 'military: no pricing, sign-in and scope lock advertised');
+    } else {
+      check(/amplitude-key" content="test-public-key/.test(html), `${ed}: Amplitude public key injected`);
+      check(/api2\.amplitude\.com/.test(csp), `${ed}: CSP allows only Amplitude's two API hosts beyond self`);
+      check(cfg.plans.length > 0, `${ed}: ${cfg.plans.length} plans`);
+      check((await fetch(base + '/api/scan?domain=localhost')).status === 400, `${ed}: rejects internal names`);
+      check((await fetch(base + '/api/seal?domain=nothing-scanned.com')).status === 404, `${ed}: seal requires a recent scan`);
+    }
+    check((await fetch(base + '/../server.js')).status === 404, `${ed}: no path traversal`);
+  }
+} finally {
+  for (const p of procs) p.kill();
+}
+console.log(failed ? `\n${failed} check(s) failed` : '\nall smoke checks passed');
+process.exit(failed ? 1 : 0);

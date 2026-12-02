@@ -1,0 +1,152 @@
+// {GNOSIS} client. Builds every node with DOM APIs (no innerHTML) because scan results contain
+// third-party text such as news headlines.
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, attrs = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') n.className = v; else if (k === 'text') n.textContent = v; else n.setAttribute(k, v);
+    }
+    for (const c of kids.flat()) if (c !== null && c !== undefined) n.append(c.nodeType ? c : document.createTextNode(String(c)));
+    return n;
+  };
+  const safeUrl = (u) => { try { const x = new URL(u); return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : null; } catch { return null; } };
+  const gradeClass = (g) => `g-${g}`;
+  let last = null;
+
+  function setStatus(id, msg, err = false) { const s = $(id); s.textContent = msg; s.classList.toggle('err', err); }
+
+  function chart(volume, tone) {
+    const W = 600, H = 120, P = 8;
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'chart'); svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'News volume (ink) and tone (blue) over 30 days');
+    const line = (vals, color, lo, hi) => {
+      if (vals.length < 2) return;
+      const span = hi - lo || 1;
+      const pts = vals.map((v, i) => `${P + (i * (W - 2 * P)) / (vals.length - 1)},${H - P - ((v - lo) / span) * (H - 2 * P)}`).join(' ');
+      const pl = document.createElementNS(svgNS, 'polyline');
+      pl.setAttribute('points', pts); pl.setAttribute('fill', 'none'); pl.setAttribute('stroke', color); pl.setAttribute('stroke-width', '2');
+      svg.append(pl);
+    };
+    const v = volume.map((d) => d.value); line(v, '#111820', 0, Math.max(...v, 1));
+    const t = tone.map((d) => d.value); if (t.length) line(t, '#2454dd', Math.min(...t, -5), Math.max(...t, 5));
+    return svg;
+  }
+
+  function renderNarrative(sec) {
+    const box = $('r-narrative'); box.replaceChildren();
+    const f = sec.facts;
+    box.append(el('h3', { class: 'section-title', text: `${edition?.narrativeLabel || 'Narrative exposure'} · “${f?.query || ''}”` }));
+    if (!f || f.mentions30d === undefined) { box.append(el('p', { class: 'meta', text: 'The news index did not answer for this scan.' })); return; }
+    box.append(el('div', { class: 'stats' },
+      el('div', {}, el('b', { text: f.mentions30d }), 'mentions, 30 days'),
+      el('div', {}, el('b', { text: f.avgTone === null ? '–' : f.avgTone.toFixed(1) }), 'average tone'),
+      el('div', {}, el('b', { text: `${f.spikeZ}σ` }), 'last-3-day surge'),
+      el('div', {}, el('b', { text: `${Math.round((f.riskShare || 0) * 100)}%` }), 'risk-language headlines')));
+    if (f.volume?.length) box.append(chart(f.volume, f.tone || []));
+    const items = (f.riskHeadlines?.length ? f.riskHeadlines.map((h) => ({ ...h, risk: true })) : (f.recent || []).slice(0, 5));
+    if (items.length) {
+      box.append(el('p', { class: 'eyebrow', text: f.riskHeadlines?.length ? 'Risk stories forming' : 'Latest coverage' }));
+      box.append(el('ul', {}, items.map((a) => {
+        const href = safeUrl(a.url);
+        const title = a.title || a.url || 'Untitled';
+        return el('li', {}, a.risk ? el('span', { class: 'tag', text: a.term }) : null,
+          href ? el('a', { href, target: '_blank', rel: 'noopener noreferrer nofollow', text: title }) : title);
+      })));
+    }
+  }
+
+  function render(r) {
+    last = r;
+    $('report').hidden = false;
+    $('r-domain').textContent = r.domain;
+    $('r-meta').textContent = `Scanned ${new Date(r.scannedAt).toLocaleString()} · ${Math.round(r.durationMs / 100) / 10}s${r.cached ? ' · cached' : ''} · {GNOSIS} ${r.version}`;
+    $('r-grade').textContent = r.overall.grade; $('r-grade').className = `grade ${gradeClass(r.overall.grade)}`;
+    $('r-score').textContent = r.overall.score === null ? '' : `${r.overall.score} / 100`;
+    for (const k of ['self', 'enemy']) { const g = r.pillars[k].grade; $(`p-${k}`).textContent = g; $(`p-${k}`).className = `pgrade ${gradeClass(g)}`; }
+
+    const pri = $('r-priorities'); pri.replaceChildren();
+    if (!r.priorities.length) pri.append(el('li', {}, el('b', { text: 'Nothing urgent.' }), 'Keep watching: exposure changes every time someone ships.'));
+    for (const p of r.priorities) pri.append(el('li', {}, el('b', {}, el('span', { class: `chip ${p.status}`, text: p.status }), ' ', p.title), p.fix));
+
+    renderNarrative(r.sections.narrative);
+
+    const secs = $('r-sections'); secs.replaceChildren();
+    for (const [key, s] of Object.entries(r.sections)) {
+      if (key === 'narrative' && !s.findings.length) continue;
+      secs.append(el('div', { class: 'sec' },
+        el('h4', {}, el('span', { text: s.title }), el('span', { class: gradeClass(s.grade), text: s.grade })),
+        s.findings.map((f) => el('div', { class: 'row' }, el('span', { class: `chip ${f.status}`, text: f.status }),
+          el('div', {}, el('span', { class: 't', text: f.title }), ' ', el('span', { class: 'd', text: f.detail }), f.fix ? el('span', { class: 'f', text: `Fix: ${f.fix}` }) : null)))));
+    }
+    $('seal-out').hidden = true;
+    $('report').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  $('scan-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const domain = $('domain').value.trim(); const name = $('name').value.trim();
+    if (!domain) return;
+    $('go').disabled = true;
+    setStatus('status', 'Reading DNS, certificates, headers, certificate logs and 30 days of global news. This takes about a minute…');
+    try {
+      const q = new URLSearchParams({ domain }); if (name) q.set('name', name);
+      const token = window.CumulusID?.token?.();
+      const res = await fetch(`/api/scan?${q}`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+      if (res.status === 401) { setStatus('status', 'Sign in with your Cumulus://ID to run a scan.', true); window.CumulusID?.signIn?.(); return; }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'The scan failed.');
+      setStatus('status', '');
+      render(data);
+    } catch (err) { setStatus('status', err.message, true); } finally { $('go').disabled = false; }
+  });
+
+  $('print-btn').addEventListener('click', () => window.print());
+
+  $('seal-btn').addEventListener('click', async () => {
+    if (!last) return;
+    const q = new URLSearchParams({ domain: last.domain }); if (last.name) q.set('name', last.name);
+    const res = await fetch(`/api/seal?${q}`); const data = await res.json();
+    if (!res.ok) { setStatus('status', data.error, true); return; }
+    $('seal-img').src = data.badgeUrl; $('seal-verify').href = data.verifyUrl;
+    $('seal-embed').value = `<a href="${data.verifyUrl}"><img src="${data.badgeUrl}" alt="{GNOSIS} Readiness Seal: ${last.domain}" width="300" height="64"></a>`;
+    $('seal-out').hidden = false;
+  });
+
+  // Paid plans need a Cumulus://ID. Billing is not live yet, so this records interest after sign-in.
+  function planButton(plan) {
+    if (plan.action === 'scan') return el('a', { class: 'btn', href: '#scan', text: 'Run a scan' });
+    if (plan.action === 'contact') return el('a', { class: 'btn', href: 'https://infinitumcorporation.ai/', target: '_blank', rel: 'noopener', text: 'Contact us' });
+    const b = el('button', { class: `btn${plan.featured ? ' primary' : ''}`, type: 'button', text: 'Get early access' });
+    b.addEventListener('click', () => {
+      const id = window.CumulusID;
+      if (!id?.profile?.()) { setStatus('plan-status', 'Sign in or create your Cumulus://ID to reserve early access.'); id?.signIn?.(); return; }
+      try { localStorage.setItem('gnosis:plan', plan.id); } catch { /* private mode */ }
+      setStatus('plan-status', `You're on the early-access list for {GNOSIS} ${plan.name}. We'll write to your @cumuluscloud.app address.`);
+    });
+    return b;
+  }
+
+  function applyEdition(cfg) {
+    edition = cfg;
+    $('edition-name').textContent = `{GNOSIS}™ ${cfg.name} · Exposure intelligence`;
+    if (cfg.tagline) $('lede').textContent = `${cfg.tagline} In about a minute, {GNOSIS} reads your public cyber exposure and the ${cfg.narrativeLabel.toLowerCase()} around you, grades both, and tells you what to fix first.`;
+    if (!cfg.publicSeals) $('seal-action').remove();
+    if (cfg.cta) { $('cta-link').textContent = cfg.cta.label; $('cta-link').href = cfg.cta.href; } else $('cta-action').remove();
+    const grid = $('plans-grid');
+    if (!cfg.plans.length) { $('plans').remove(); document.querySelector('.nav a[href="#plans"]')?.remove(); }
+    else grid.replaceChildren(...cfg.plans.map((p) => el('article', { class: `plan${p.featured ? ' featured' : ''}` },
+      el('h3', { text: p.name }), el('p', { class: 'price' }, p.price, p.per ? el('span', { text: p.per }) : null),
+      el('ul', {}, p.items.map((i) => el('li', { text: i }))), planButton(p))));
+    if (cfg.requireSignIn) $('scan-note').textContent = `Sign-in required. ${cfg.scopeLocked ? 'Only your organization\'s authorized domains can be scanned, and every scan is recorded in a tamper-evident audit log.' : ''} Passive checks only: nothing an ordinary visitor could not see.`;
+  }
+
+  let edition = null;
+  fetch('/api/config').then((r) => r.json()).then(applyEdition).catch(() => {});
+
+  const pre = new URLSearchParams(location.search).get('domain');
+  if (pre) { $('domain').value = pre; $('scan-form').requestSubmit(); }
+})();

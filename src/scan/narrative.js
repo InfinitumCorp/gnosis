@@ -1,0 +1,141 @@
+// "Know the enemy": what the world's news is saying about you, from the public GDELT 2.0 index.
+// Volume over 30 days, average tone, spike detection, and how much coverage carries risk language
+// (the RiskFab™ / DoubtSprout™ patterns Infinitum's Reflexive Capital Warfare™ practice tracks).
+import { fetchJson, finding, withTimeout } from './util.js';
+
+const GDELT = 'https://api.gdeltproject.org/api/v2/doc/doc';
+
+// GDELT asks for at most one request every 5 seconds per client. Every call in this process goes
+// through one queue, 429s retry once, and results are cached per organization for six hours.
+const GAP_MS = Number(process.env.GNOSIS_GDELT_GAP_MS || 5500);
+let queue = Promise.resolve();
+let lastCall = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export function gdelt(url, timeoutMs = 15000) {
+  const run = async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const wait = lastCall + GAP_MS - Date.now();
+      if (wait > 0) await sleep(wait);
+      lastCall = Date.now();
+      try { return await fetchJson(url, timeoutMs); } catch (e) {
+        if (!/HTTP 429/.test(e.message) || attempt) throw e;
+      }
+    }
+    throw new Error('rate limited');
+  };
+  const p = queue.then(run, run);
+  queue = p.catch(() => {});
+  return p;
+}
+const NEWS_CACHE_MS = 6 * 3600 * 1000;
+const newsCache = new Map();
+
+export const RISK_TERMS = [
+  'fraud', 'lawsuit', 'sued', 'breach', 'hack', 'hacked', 'leak', 'probe', 'investigation', 'investigated',
+  'short seller', 'short report', 'scandal', 'bankrupt', 'bankruptcy', 'insolvency', 'layoffs', 'recall',
+  'sanction', 'fined', 'penalty', 'whistleblower', 'ransomware', 'outage', 'downgrade', 'collapse', 'scam',
+  'misconduct', 'resigns', 'indicted', 'default', 'delisted',
+];
+
+export function orgNameFromDomain(domain) {
+  const label = domain.split('.').slice(-2, -1)[0] || domain;
+  return label.replace(/[-_]+/g, ' ');
+}
+
+// Mean and standard deviation of the baseline, then a z-score for the most recent days.
+export function spike(values, recentDays = 3) {
+  if (values.length < recentDays + 7) return { z: 0, recent: 0, baseline: 0 };
+  const base = values.slice(0, -recentDays);
+  const recent = values.slice(-recentDays);
+  const mean = base.reduce((a, b) => a + b, 0) / base.length;
+  const sd = Math.sqrt(base.reduce((a, b) => a + (b - mean) ** 2, 0) / base.length) || 1;
+  const r = recent.reduce((a, b) => a + b, 0) / recent.length;
+  return { z: (r - mean) / sd, recent: r, baseline: mean };
+}
+
+export function riskShare(titles) {
+  if (!titles.length) return { share: 0, hits: [] };
+  const hits = [];
+  for (const t of titles) {
+    const low = t.toLowerCase();
+    const term = RISK_TERMS.find((w) => new RegExp(`\\b${w.replace(/ /g, '\\s+')}\\b`).test(low));
+    if (term) hits.push({ title: t, term });
+  }
+  return { share: hits.length / titles.length, hits };
+}
+
+const series = (j) => (j?.timeline?.[0]?.data || []).map((d) => ({ date: d.date, value: Number(d.value) || 0 }));
+
+export async function scanNarrative(domain, name) {
+  const org = (name && name.trim()) || orgNameFromDomain(domain);
+  const q = `"${org.replace(/"/g, '')}"`;
+  const base = `${GDELT}?query=${encodeURIComponent(q)}&format=json&timespan=30d`;
+  const out = [];
+  const facts = { query: org };
+
+  const key = org.toLowerCase();
+  const cached = newsCache.get(key);
+  let vol, tone, arts;
+  if (cached && Date.now() - cached.at < NEWS_CACHE_MS) {
+    ({ vol, tone, arts } = cached);
+  } else {
+    // Sequential through the shared queue; settle each so one failure does not lose the others.
+    const settle = (p) => p.then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }));
+    arts = await settle(withTimeout(gdelt(`${base}&mode=artlist&maxrecords=75&sort=datedesc`), 40000, 'news articles'));
+    vol = await settle(withTimeout(gdelt(`${base}&mode=timelinevolraw`), 40000, 'news volume'));
+    tone = await settle(withTimeout(gdelt(`${base}&mode=timelinetone`), 40000, 'news tone'));
+    if ([vol, tone, arts].some((x) => x.status === 'fulfilled')) newsCache.set(key, { at: Date.now(), vol, tone, arts });
+  }
+
+  if (vol.status === 'rejected' && tone.status === 'rejected' && arts.status === 'rejected') {
+    out.push(finding('nar.available', 'Narrative intelligence', 'info', 'The global news index did not answer in time. Try again shortly.', null, 0));
+    return { findings: out, facts };
+  }
+
+  const volume = vol.status === 'fulfilled' ? series(vol.value) : [];
+  const toneSeries = tone.status === 'fulfilled' ? series(tone.value) : [];
+  const articles = arts.status === 'fulfilled' ? (arts.value?.articles || []) : [];
+  const total = volume.reduce((a, b) => a + b.value, 0);
+  const tones = toneSeries.map((d) => d.value).filter((v) => v !== 0);
+  const avgTone = tones.length ? tones.reduce((a, b) => a + b, 0) / tones.length : null;
+  const sp = spike(volume.map((d) => d.value));
+  const risk = riskShare(articles.map((a) => a.title || ''));
+
+  Object.assign(facts, {
+    mentions30d: total,
+    avgTone,
+    spikeZ: Number(sp.z.toFixed(2)),
+    volume,
+    tone: toneSeries,
+    riskShare: Number(risk.share.toFixed(3)),
+    riskHeadlines: risk.hits.slice(0, 6).map((h) => ({ ...h, url: articles.find((a) => a.title === h.title)?.url })),
+    recent: articles.slice(0, 8).map((a) => ({ title: a.title, url: a.url, source: a.domain, seen: a.seendate })),
+  });
+
+  out.push(finding('nar.volume', 'Media footprint (30 days)', 'info',
+    total ? `${total} news mention(s) of “${org}” across the global news index.` : `No news coverage of “${org}” in 30 days. Quiet is good, until the first story defines you.`, null, 0));
+
+  if (avgTone !== null) {
+    out.push(avgTone < -3
+      ? finding('nar.tone', 'Narrative tone', 'fail', `Coverage is strongly negative (average tone ${avgTone.toFixed(1)}).`, 'Map who is driving the story and prepare evidence-led responses before it hardens.', 2)
+      : avgTone < -1
+        ? finding('nar.tone', 'Narrative tone', 'warn', `Coverage leans negative (average tone ${avgTone.toFixed(1)}).`, 'Watch which outlets and claims repeat; pre-bunk the predictable ones.', 2)
+        : finding('nar.tone', 'Narrative tone', 'pass', `Coverage is neutral to positive (average tone ${avgTone.toFixed(1)}).`, null, 2));
+  }
+
+  if (total >= 10) {
+    out.push(sp.z >= 3
+      ? finding('nar.spike', 'Attention spike', 'warn', `Mentions in the last 3 days are ${sp.z.toFixed(1)}σ above the 30-day baseline. Something is moving.`, 'Find the trigger story now; early, low-volume signals are cheapest to answer.', 2)
+      : finding('nar.spike', 'Attention spike', 'pass', 'No unusual surge in coverage.', null, 1));
+  }
+
+  if (articles.length >= 5) {
+    out.push(risk.share >= 0.25
+      ? finding('nar.risk', 'Risk-story density (RiskFab™)', 'fail', `${Math.round(risk.share * 100)}% of recent headlines carry risk language (${[...new Set(risk.hits.map((h) => h.term))].slice(0, 5).join(', ')}).`, 'A risk story is forming. This is where Reflexive Capital Warfare™ exposure assessment starts.', 3)
+      : risk.share >= 0.1
+        ? finding('nar.risk', 'Risk-story density (RiskFab™)', 'warn', `${Math.round(risk.share * 100)}% of recent headlines carry risk language.`, 'Track repeat claims and sources before algorithms amplify them.', 3)
+        : finding('nar.risk', 'Risk-story density (RiskFab™)', 'pass', 'Few recent headlines carry risk language.', null, 2));
+  }
+
+  return { findings: out, facts };
+}

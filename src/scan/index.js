@@ -1,0 +1,60 @@
+// One {GNOSIS} exposure scan: "know yourself" (cyber exposure) + "know the enemy" (narrative exposure).
+import { normalizeDomain } from './util.js';
+import { scanDns } from './dns.js';
+import { scanEmail } from './email.js';
+import { scanWeb } from './web.js';
+import { scanCt } from './ct.js';
+import { scanNarrative } from './narrative.js';
+import { pillarScore, grade, overall, priorities } from './score.js';
+
+export const SCAN_VERSION = '0.1.0';
+
+const settle = async (label, p) => {
+  try { return await p; } catch (e) { return { findings: [{ id: `${label}.error`, title: label, status: 'info', detail: `This check could not run (${e.message}).`, fix: null, weight: 0 }], facts: null }; }
+};
+
+const skipped = (id, title) => ({ findings: [{ id, title, status: 'info', detail: 'Skipped: this deployment runs without third-party data sources.', fix: null, weight: 0 }], facts: null });
+
+export async function runScan(input, { name, narrative = true, external = process.env.GNOSIS_OFFLINE !== '1', edition = 'business' } = {}) {
+  const domain = normalizeDomain(input);
+  if (!domain) throw Object.assign(new Error('Enter a public domain name, like example.com.'), { status: 400 });
+  const started = Date.now();
+
+  const [dns, email, web, ct, nar] = await Promise.all([
+    settle('dns', scanDns(domain)),
+    settle('mail', scanEmail(domain)),
+    settle('web', scanWeb(domain)),
+    external ? settle('ct', scanCt(domain)) : skipped('ct.subdomains', 'Subdomain sprawl (CT logs)'),
+    !narrative ? { findings: [], facts: null } : external ? settle('narrative', scanNarrative(domain, name)) : skipped('nar.available', 'Narrative intelligence'),
+  ]);
+
+  const sections = {
+    web: { title: 'Website & TLS', findings: web.findings, facts: web.facts },
+    mail: { title: 'Email impersonation', findings: email.findings, facts: email.facts },
+    dns: { title: 'DNS & certificates', findings: dns.findings, facts: dns.facts },
+    surface: { title: 'Attack surface', findings: ct.findings, facts: ct.facts },
+    narrative: { title: 'Narrative exposure', findings: nar.findings, facts: nar.facts },
+  };
+  for (const s of Object.values(sections)) { s.score = pillarScore(s.findings); s.grade = grade(s.score); }
+
+  const selfFindings = [...web.findings, ...email.findings, ...dns.findings, ...ct.findings];
+  const pillars = {
+    self: { title: 'Know yourself', subtitle: 'Cyber exposure', score: pillarScore(selfFindings) },
+    enemy: { title: 'Know the enemy', subtitle: 'Narrative exposure', score: pillarScore(nar.findings) },
+  };
+  for (const p of Object.values(pillars)) p.grade = grade(p.score);
+
+  return {
+    product: '{GNOSIS}',
+    edition,
+    version: SCAN_VERSION,
+    domain,
+    name: name || null,
+    scannedAt: new Date().toISOString(),
+    durationMs: Date.now() - started,
+    overall: overall(pillars),
+    pillars,
+    sections,
+    priorities: priorities([...selfFindings, ...nar.findings]),
+  };
+}

@@ -1,0 +1,86 @@
+// Email impersonation defense: can someone send mail that looks like it came from this domain?
+import { tryDns } from './resolve.js';
+import { finding } from './util.js';
+
+// null = lookup failed (unknown), [] = no records.
+const txt = async (name) => { const r = await tryDns(name, 'TXT'); return r ? r.answers : null; };
+
+export function parseDmarc(record) {
+  const tags = {};
+  for (const part of record.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k) tags[k.trim().toLowerCase()] = v.join('=').trim();
+  }
+  return tags;
+}
+
+export function spfVerdict(spf) {
+  if (!spf) return 'missing';
+  const all = spf.trim().split(/\s+/).find((t) => /^[+\-~?]?all$/i.test(t));
+  if (!all) return 'neutral';
+  const q = '+-~?'.includes(all[0]) ? all[0] : '+';
+  return { '+': 'open', '-': 'strict', '~': 'soft', '?': 'neutral' }[q];
+}
+
+export async function scanEmail(domain) {
+  const out = [];
+  const unknown = (id, title) => finding(id, title, 'info', 'This could not be checked from here right now (the DNS lookup did not complete).', null, 0);
+  const [mxR, rootTxt, dmarcTxt, stsTxt, rptTxt] = await Promise.all([
+    tryDns(domain, 'MX'), txt(domain), txt(`_dmarc.${domain}`), txt(`_mta-sts.${domain}`), txt(`_smtp._tls.${domain}`),
+  ]);
+  const mx = mxR ? mxR.answers : [];
+  const sendsMail = mx.length > 0;
+
+  out.push(mxR
+    ? finding('mail.mx', 'Mail servers', 'info', sendsMail ? `Mail is handled by ${[...mx].sort((a, b) => a.priority - b.priority).slice(0, 3).map((m) => m.exchange).join(', ')}.` : 'No MX record: this domain does not receive email.', null, 0)
+    : unknown('mail.mx', 'Mail servers'));
+
+  const spfRecords = rootTxt ? rootTxt.filter((r) => /^v=spf1\b/i.test(r)) : null;
+  const spf = spfRecords?.[0] || null;
+  const dmarcRec = dmarcTxt ? dmarcTxt.find((r) => /^v=DMARC1\b/i.test(r)) || null : undefined;
+  const mtaSts = stsTxt ? stsTxt.find((r) => /^v=STSv1\b/i.test(r)) || null : undefined;
+  const tlsRpt = rptTxt ? rptTxt.find((r) => /^v=TLSRPTv1\b/i.test(r)) || null : undefined;
+
+  if (!spfRecords) {
+    out.push(unknown('mail.spf', 'Sender policy (SPF)'));
+  } else if (spfRecords.length > 1) {
+    out.push(finding('mail.spf', 'Sender policy (SPF)', 'fail', 'More than one SPF record: receivers treat this as a permanent error and SPF stops protecting you.', 'Merge them into a single v=spf1 record.', 2));
+  } else {
+    const v = spfVerdict(spf);
+    const map = {
+      missing: ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing).', 2],
+      open: ['fail', 'SPF ends in +all, which authorizes every server on the internet.', 'Replace +all with -all.', 2],
+      neutral: ['warn', 'SPF exists but does not tell receivers to reject other senders.', 'End the record with -all or ~all.', 2],
+      soft: ['pass', 'SPF soft-fails unknown senders (~all).', null, 2],
+      strict: ['pass', 'SPF rejects unknown senders (-all).', null, 2],
+    };
+    const [s, d, f, w] = map[v];
+    out.push(finding('mail.spf', 'Sender policy (SPF)', s, d, f, w));
+  }
+
+  if (dmarcRec === undefined) {
+    out.push(unknown('mail.dmarc', 'Spoofing enforcement (DMARC)'));
+  } else if (!dmarcRec) {
+    out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', 'No DMARC record: forged mail from this domain lands in inboxes, which is how most invoice and CEO fraud starts.', 'Publish _dmarc with p=none and a rua address, review reports, then move to p=quarantine and p=reject.', 3));
+  } else {
+    const t = parseDmarc(dmarcRec);
+    const p = (t.p || '').toLowerCase();
+    const pct = t.pct ? Number(t.pct) : 100;
+    if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', 'DMARC rejects forged mail (p=reject).', null, 3));
+    else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (p=quarantine${pct < 100 ? `, only ${pct}%` : ''}).`, 'Move to p=reject once reports are clean.', 3));
+    else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC p=reject applies to only ${pct}% of mail.`, 'Raise pct to 100.', 3));
+    else out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', 'DMARC is monitor-only (p=none): forged mail is still delivered.', 'Review aggregate reports, then enforce with p=quarantine and p=reject.', 3));
+    if (!t.rua) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', 'No rua address: you never see who is sending as you.', 'Add rua=mailto:dmarc@your-domain.', 1));
+  }
+
+  if (sendsMail && mtaSts !== undefined && tlsRpt !== undefined) {
+    out.push(mtaSts
+      ? finding('mail.mtasts', 'Encrypted mail delivery (MTA-STS)', 'pass', 'MTA-STS is published, so senders must use TLS to reach you.', null, 1)
+      : finding('mail.mtasts', 'Encrypted mail delivery (MTA-STS)', 'warn', 'No MTA-STS policy: mail to you can be downgraded to plaintext in transit.', 'Publish an MTA-STS policy and the _mta-sts TXT record.', 1));
+    out.push(tlsRpt
+      ? finding('mail.tlsrpt', 'Mail TLS reporting', 'pass', 'TLS-RPT reports are enabled.', null, 0)
+      : finding('mail.tlsrpt', 'Mail TLS reporting', 'info', 'No TLS-RPT record, so delivery failures are invisible.', 'Add _smtp._tls with rua=mailto:...', 0));
+  }
+
+  return { findings: out, facts: { mx: mx.map((m) => m.exchange), spf, dmarc: dmarcRec, mtaSts: Boolean(mtaSts) } };
+}

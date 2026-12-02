@@ -1,0 +1,14 @@
+(async () => {
+  const token = location.hash.slice(1);
+  const out = document.getElementById('v-result');
+  const detail = document.getElementById('v-detail');
+  if (!token) { out.textContent = 'No seal to verify.'; return; }
+  try {
+    const r = await (await fetch(`/api/verify?seal=${encodeURIComponent(token)}`)).json();
+    if (!r.valid) { out.textContent = 'Not valid'; out.style.color = '#b42318'; detail.textContent = r.reason || 'This seal could not be verified.'; return; }
+    const p = r.payload;
+    out.textContent = r.stale ? `Valid, but ${r.ageDays} days old` : `Verified: grade ${p.grade}`;
+    detail.textContent = `${p.domain} scored ${p.score}/100 (cyber ${p.self}, narrative ${p.enemy}) in a {GNOSIS} scan on ${new Date(p.scannedAt).toUTCString()}. ${p.checks.length} checks are covered by the signature.`;
+    const img = document.getElementById('v-badge'); img.src = `/badge/${token}.svg`; img.alt = `Readiness Seal for ${p.domain}`; img.hidden = false;
+  } catch { out.textContent = 'Verification is unavailable right now.'; }
+})();

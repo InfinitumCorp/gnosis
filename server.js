@@ -1,0 +1,168 @@
+// {GNOSIS}™ by Infinitum Corporation. Zero-dependency Node server: static app + scan API + Readiness Seal.
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runScan } from './src/scan/index.js';
+import { normalizeDomain } from './src/scan/util.js';
+import { issueSeal, verifySeal, encodeSeal, decodeSeal, sealKeys } from './src/seal.js';
+import { badgeSvg } from './src/badge.js';
+import { currentEdition, inScope, publicConfig } from './src/edition.js';
+import { whoIs } from './src/auth.js';
+import { audit } from './src/audit.js';
+
+const EDITION = currentEdition();
+const AUDIT_FILE = process.env.GNOSIS_AUDIT_FILE || 'gnosis-audit.jsonl';
+
+const ROOT = fileURLToPath(new URL('./public/', import.meta.url));
+const PORT = Number(process.env.PORT || 8787);
+const CONFIG = {
+  // Cumulus://ID issuer. Russia deployments set GNOSIS_CID_ISSUER=https://ru-id.cumuluscloud.app (reachable without a VPN).
+  cidIssuer: process.env.GNOSIS_CID_ISSUER || 'https://id.cumuluscloud.app',
+  cidClient: process.env.GNOSIS_CID_CLIENT || 'gnosis',
+  // Public Amplitude API key only (never the Secret key). Empty = analytics idle.
+  amplitudeKey: process.env.GNOSIS_AMPLITUDE_KEY || '',
+  publicOrigin: process.env.GNOSIS_PUBLIC_ORIGIN || `http://localhost:${PORT}`,
+};
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json' };
+
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  EDITION.analytics ? "connect-src 'self' https://api2.amplitude.com https://api.amplitude.com" : "connect-src 'self'",
+  "form-action 'self' https://id.cumuluscloud.app https://ru-id.cumuluscloud.app",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "object-src 'none'",
+].join('; ');
+
+const SECURITY_HEADERS = {
+  'content-security-policy': CSP,
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+  'cross-origin-opener-policy': 'same-origin',
+  'x-frame-options': 'DENY',
+};
+
+// --- small in-memory rate limit and scan cache (single instance; swap for KV/Redis when scaled out) ---
+const hits = new Map();
+export function allow(ip, limit = Number(process.env.GNOSIS_SCANS_PER_HOUR || 12), now = Date.now()) {
+  const list = (hits.get(ip) || []).filter((t) => now - t < 3600000);
+  if (list.length >= limit) { hits.set(ip, list); return false; }
+  list.push(now); hits.set(ip, list); return true;
+}
+const cache = new Map(); // key -> { at, scan }
+const CACHE_MS = 10 * 60 * 1000;
+
+function send(res, status, body, headers = {}) {
+  const isBuf = Buffer.isBuffer(body);
+  const payload = isBuf || typeof body === 'string' ? body : JSON.stringify(body);
+  res.writeHead(status, { ...SECURITY_HEADERS, 'content-type': isBuf || typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
+  res.end(payload);
+}
+
+async function serveStatic(res, path) {
+  const rel = normalize(path === '/' ? '/index.html' : path).replace(/^([/\\])+/, '');
+  if (rel.includes('..')) return send(res, 404, 'Not found');
+  const file = join(ROOT, rel);
+  if (!file.startsWith(ROOT)) return send(res, 404, 'Not found');
+  try {
+    let data = await readFile(file);
+    const type = TYPES[extname(file)] || 'application/octet-stream';
+    if (type.startsWith('text/html')) {
+      let html = data.toString('utf8')
+        .replaceAll('%%CID_ISSUER%%', CONFIG.cidIssuer)
+        .replaceAll('%%CID_CLIENT%%', CONFIG.cidClient)
+        .replaceAll('%%AMPLITUDE_KEY%%', EDITION.analytics ? CONFIG.amplitudeKey : '')
+        .replace('<html lang="en">', `<html lang="en" data-edition="${EDITION.id}">`);
+      // Editions without analytics (MIL) never ship the Amplitude SDK at all.
+      if (!EDITION.analytics) html = html.replace(/^\s*<(script|meta)[^>]*amplitude[^>]*>(<\/script>)?\s*$/gim, '');
+      data = Buffer.from(html);
+    } else if (!EDITION.analytics && /amplitude/.test(rel)) {
+      return send(res, 404, 'Not found');
+    }
+    send(res, 200, data, { 'content-type': type, 'cache-control': type.startsWith('text/html') ? 'no-cache' : 'public, max-age=3600' });
+  } catch { send(res, 404, 'Not found'); }
+}
+
+const clientIp = (req) => (req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').toString().split(',')[0].trim();
+
+export async function handle(req, res) {
+  const url = new URL(req.url, 'http://local');
+  const p = url.pathname;
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' });
+
+  try {
+    if (p === '/api/health') return send(res, 200, { ok: true, product: '{GNOSIS}', edition: EDITION.id, sealKey: sealKeys().kid, devSealKey: sealKeys().dev });
+
+    if (p === '/api/config') return send(res, 200, publicConfig(EDITION));
+
+    if (p === '/api/scan') {
+      const domain = normalizeDomain(url.searchParams.get('domain') || '');
+      if (!domain) return send(res, 400, { error: 'Enter a public domain name, like example.com.' });
+      let who = null;
+      if (EDITION.requireSignIn) {
+        who = await whoIs(req);
+        if (!who) return send(res, 401, { error: 'Sign in with your Cumulus://ID to run a scan.' });
+      }
+      if (!inScope(domain, EDITION)) {
+        if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.refused', reason: 'out-of-scope', domain, sub: who?.sub || null, ip: clientIp(req) });
+        return send(res, 403, { error: `${domain} is not on this organization's authorized domain list. {GNOSIS} MIL scans only your own assets.` });
+      }
+      const name = (url.searchParams.get('name') || '').slice(0, 80) || undefined;
+      const key = `${domain}|${name || ''}`;
+      const hit = cache.get(key);
+      if (hit && Date.now() - hit.at < CACHE_MS) {
+        if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.cached', domain, sub: who?.sub || null, ip: clientIp(req) });
+        return send(res, 200, { ...hit.scan, cached: true });
+      }
+      if (!allow(clientIp(req))) return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' });
+      const scan = await runScan(domain, { name, external: EDITION.externalSources, edition: EDITION.id });
+      cache.set(key, { at: Date.now(), scan });
+      if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan', domain, sub: who?.sub || null, ip: clientIp(req), grade: scan.overall.grade });
+      return send(res, 200, scan);
+    }
+
+    if (!EDITION.publicSeals && (p === '/api/seal' || p.startsWith('/badge/'))) {
+      return send(res, 404, { error: 'Public Readiness Seals are not available in this edition.' });
+    }
+
+    if (p === '/api/seal') {
+      const domain = normalizeDomain(url.searchParams.get('domain') || '');
+      const name = (url.searchParams.get('name') || '').slice(0, 80);
+      const hit = domain && cache.get(`${domain}|${name}`);
+      if (!hit) return send(res, 404, { error: 'Run a scan first; seals are issued only for a scan from the last 10 minutes.' });
+      const seal = issueSeal(hit.scan);
+      const token = encodeSeal(seal);
+      return send(res, 200, { seal, token, verifyUrl: `${CONFIG.publicOrigin}/verify.html#${token}`, badgeUrl: `${CONFIG.publicOrigin}/badge/${token}.svg` });
+    }
+
+    if (p === '/api/verify') {
+      const seal = decodeSeal(url.searchParams.get('seal'));
+      return send(res, 200, { ...verifySeal(seal), payload: seal?.payload || null });
+    }
+
+    if (p.startsWith('/badge/') && p.endsWith('.svg')) {
+      const seal = decodeSeal(p.slice(7, -4));
+      const v = verifySeal(seal);
+      return send(res, 200, badgeSvg(seal?.payload, v), { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600' });
+    }
+
+    return serveStatic(res, p);
+  } catch (e) {
+    return send(res, e.status || 500, { error: e.status ? e.message : 'The scan failed unexpectedly. Try again.' });
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === normalize(process.argv[1])) {
+  http.createServer(handle).listen(PORT, () => {
+    const k = sealKeys();
+    console.log(`{GNOSIS} listening on http://localhost:${PORT}${k.dev ? '  (development seal key: set GNOSIS_SEAL_KEY for production)' : ''}`);
+  });
+}

@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { normalizeDomain, isPublicAddress } from '../src/scan/util.js';
+import { spfVerdict, parseDmarc } from '../src/scan/email.js';
+import { summarizeCt } from '../src/scan/ct.js';
+import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
+import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
+import { issueSeal, verifySeal, encodeSeal, decodeSeal, canonical } from '../src/seal.js';
+import { badgeSvg } from '../src/badge.js';
+import { allow } from '../server.js';
+
+test('normalizeDomain accepts real domains and strips URLs', () => {
+  assert.equal(normalizeDomain('https://www.Example.com/path?q=1'), 'example.com');
+  assert.equal(normalizeDomain('user@shop.example.co.uk:8443'), 'shop.example.co.uk');
+  assert.equal(normalizeDomain('infinitumcorporation.ai.'), 'infinitumcorporation.ai');
+});
+
+test('normalizeDomain rejects IPs, internal names and junk', () => {
+  for (const bad of ['127.0.0.1', '10.0.0.1', '::1', 'localhost', 'printer.local', 'intranet', 'a', '', 'exa mple.com', 'foo.internal', '-bad.com', null]) {
+    assert.equal(normalizeDomain(bad), null, String(bad));
+  }
+});
+
+test('isPublicAddress blocks private, loopback, link-local and CGNAT ranges', () => {
+  for (const ip of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '172.16.0.1', '172.31.255.255', '192.168.1.1', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', 'fe80::1', 'fd00::1', '::ffff:10.0.0.1']) {
+    assert.equal(isPublicAddress(ip), false, ip);
+  }
+  for (const ip of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '2606:4700:4700::1111']) assert.equal(isPublicAddress(ip), true, ip);
+});
+
+test('spfVerdict reads the all mechanism', () => {
+  assert.equal(spfVerdict(null), 'missing');
+  assert.equal(spfVerdict('v=spf1 include:_spf.google.com -all'), 'strict');
+  assert.equal(spfVerdict('v=spf1 mx ~all'), 'soft');
+  assert.equal(spfVerdict('v=spf1 mx ?all'), 'neutral');
+  assert.equal(spfVerdict('v=spf1 +all'), 'open');
+  assert.equal(spfVerdict('v=spf1 all'), 'open');
+  assert.equal(spfVerdict('v=spf1 include:x.com'), 'neutral');
+});
+
+test('parseDmarc reads tags', () => {
+  assert.deepEqual(parseDmarc('v=DMARC1; p=reject; rua=mailto:d@x.com; pct=50'), { v: 'DMARC1', p: 'reject', rua: 'mailto:d@x.com', pct: '50' });
+});
+
+test('summarizeCt dedupes names, flags risky hosts and live certs', () => {
+  const now = Date.parse('2026-12-02T00:00:00Z');
+  const s = summarizeCt([
+    { name_value: 'www.acme.com\nacme.com', not_after: '2027-01-01T00:00:00' },
+    { name_value: 'staging.acme.com', not_after: '2026-01-01T00:00:00' },
+    { name_value: '*.acme.com', not_after: '2027-03-01T00:00:00' },
+    { name_value: 'admin-panel.acme.com', not_after: '2027-03-01T00:00:00' },
+    { name_value: 'evil.com', not_after: '2027-03-01T00:00:00' },
+  ], 'acme.com', now);
+  assert.equal(s.total, 3);
+  assert.equal(s.live, 2);
+  assert.deepEqual(s.risky.sort(), ['admin-panel.acme.com', 'staging.acme.com']);
+  assert.equal(s.wildcard, true);
+});
+
+test('spike finds a surge and ignores flat series', () => {
+  assert.ok(spike([...Array(27).fill(2), 2, 3, 2]).z < 3);
+  assert.ok(spike([...Array(27).fill(2).map((v, i) => v + (i % 2)), 30, 40, 35]).z > 3);
+  assert.equal(spike([1, 2]).z, 0);
+});
+
+test('riskShare counts headlines with risk language once each', () => {
+  const r = riskShare(['Acme hit by ransomware attack', 'Acme opens new office', 'Short seller targets Acme', 'Acme fraud probe widens']);
+  assert.equal(r.hits.length, 3);
+  assert.equal(r.share, 0.75);
+  assert.equal(orgNameFromDomain('infinitum-corporation.ai'), 'infinitum corporation');
+});
+
+test('scoring and grades', () => {
+  const f = [{ status: 'pass', weight: 2 }, { status: 'warn', weight: 2 }, { status: 'fail', weight: 1 }, { status: 'info', weight: 0 }];
+  assert.equal(pillarScore(f), 60);
+  assert.equal(pillarScore([{ status: 'info', weight: 0 }]), null);
+  assert.equal(grade(95), 'A'); assert.equal(grade(50), 'D'); assert.equal(grade(10), 'F'); assert.equal(grade(null), '–');
+  assert.deepEqual(overall({ self: { score: 100 }, enemy: { score: null } }), { score: 100, grade: 'A' });
+  assert.equal(overall({ self: { score: 80 }, enemy: { score: 40 } }).score, 68);
+  const p = priorities([{ id: 'a', title: 'A', status: 'warn', fix: 'x', weight: 3 }, { id: 'b', title: 'B', status: 'fail', fix: 'y', weight: 2 }, { id: 'c', title: 'C', status: 'pass', fix: null, weight: 9 }]);
+  assert.deepEqual(p.map((x) => x.id), ['b', 'a']);
+});
+
+const fakeScan = {
+  domain: 'acme.com', scannedAt: new Date().toISOString(), overall: { grade: 'B', score: 84 },
+  pillars: { self: { grade: 'B' }, enemy: { grade: 'A' } },
+  sections: { web: { findings: [{ id: 'web.tls', status: 'pass', weight: 3 }, { id: 'x', status: 'info', weight: 0 }] } },
+};
+
+test('Readiness Seal verifies and detects tampering', () => {
+  const seal = issueSeal(fakeScan);
+  assert.equal(verifySeal(seal).valid, true);
+  const round = decodeSeal(encodeSeal(seal));
+  assert.equal(verifySeal(round).valid, true);
+  const forged = structuredClone(seal); forged.payload.grade = 'A';
+  assert.equal(verifySeal(forged).valid, false);
+  const resigned = structuredClone(forged); resigned.digest = 'x';
+  assert.equal(verifySeal(resigned).valid, false);
+  assert.equal(verifySeal(null).valid, false);
+  assert.equal(canonical({ b: 1, a: [2, { d: 1, c: 2 }] }), '{"a":[2,{"c":2,"d":1}],"b":1}');
+});
+
+test('badge escapes text and marks invalid seals', () => {
+  const svg = badgeSvg({ domain: '<script>.com', grade: 'A', scannedAt: '2026-12-02T00:00:00Z' }, { valid: true });
+  assert.ok(!svg.includes('<script>'));
+  assert.match(badgeSvg(null, { valid: false }), /UNVERIFIED/);
+});
+
+test('rate limit allows N per hour per IP', () => {
+  const t = Date.now();
+  for (let i = 0; i < 3; i++) assert.equal(allow('203.0.113.9', 3, t), true);
+  assert.equal(allow('203.0.113.9', 3, t), false);
+  assert.equal(allow('203.0.113.9', 3, t + 3600001), true);
+});

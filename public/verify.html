@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verify a {GNOSIS}™ Readiness Seal</title>
+  <meta name="amplitude-key" content="%%AMPLITUDE_KEY%%">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css?v=3">
+  <script src="/amplitude.vendor.js" defer></script>
+  <script src="/amplitude-boot.js" defer></script>
+  <script src="/verify.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="home" href="/" aria-label="{GNOSIS} home"><img src="/infinitum-logo.png" width="188" height="28" alt="Infinitum Corporation"><span class="mark">{GNOSIS}<sup>™</sup></span></a>
+    
+  </header>
+  <main>
+    <section class="verify">
+      <p class="eyebrow">Readiness Seal verification</p>
+      <p id="v-result" class="big">Checking…</p>
+      <p id="v-detail" class="lede"></p>
+      <img id="v-badge" alt="" width="300" height="64" hidden>
+      <p class="note">A {GNOSIS} Readiness Seal is an Ed25519-signed summary of a passive exposure scan. It proves what the scan found on the date shown; it is not a certification or a guarantee of security.</p>
+      <p><a class="btn" href="/">Run your own scan</a></p>
+    </section>
+  </main>
+</body>
+</html>

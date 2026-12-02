@@ -1,0 +1,14 @@
+{
+  "name": "gnosis",
+  "version": "0.1.0",
+  "private": true,
+  "description": "{GNOSIS}™ by Infinitum Corporation: exposure intelligence. Know the enemy. Know yourself.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/",
+    "scan": "node scripts/scan.js"
+  },
+  "license": "UNLICENSED"
+}
