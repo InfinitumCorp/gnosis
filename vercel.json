@@ -1,0 +1,8 @@
+{
+  "framework": null,
+  "buildCommand": "",
+  "installCommand": "",
+  "outputDirectory": "vercel-static",
+  "functions": { "api/index.js": { "includeFiles": "{public,src}/**", "maxDuration": 120 } },
+  "rewrites": [{ "source": "/(.*)", "destination": "/api/index?p=/$1" }]
+}
