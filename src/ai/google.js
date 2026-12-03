@@ -4,7 +4,10 @@
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const LIST_TTL_MS = 6 * 3600 * 1000;
 const STATIC_FALLBACK = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
-const EXCLUDE = /embed|tts|image|audio|live|robotics|computer-use|aqa|imagen|veo|learnlm/i;
+// Models that list but must never be chosen for chat.
+const EXCLUDE = /tts|image|nano-banana|lyria|omni|transcribe|robotics|computer-use|antigravity|deep-research|customtools|embed|live|audio|aqa|imagen|veo|learnlm/i;
+const COOL_ZERO_QUOTA = 24 * 3600 * 1000; // free tier has no quota for this model (limit 0)
+const COOL_BUSY = 60 * 1000;              // 503 "high demand"
 
 const state = { list: null, listAt: 0, cool: new Map(), hostCoolUntil: 0 };
 export function resetGoogleState() { state.list = null; state.listAt = 0; state.cool.clear(); state.hostCoolUntil = 0; }
@@ -26,13 +29,51 @@ export function rankModels(models) {
     .map((m) => String(m.name || '').replace(/^models\//, ''))
     .filter((id) => id && !EXCLUDE.test(id));
   const pick = (re, ex) => ids.filter((i) => re.test(i) && !(ex && ex.test(i))).sort(byNewest);
+  const g4 = ids.filter((i) => /^gemini-4-/.test(i)).sort(byNewest); // gemini-4-<element>, no pro/flash word
   const pro = pick(/gemini.*pro/), flash = pick(/gemini.*flash/, /lite/), lite = pick(/gemini.*flash.*lite/);
-  const gemma = ids.filter((i) => /gemma/.test(i)).sort((a, b) => {
-    const sz = (s) => parseFloat((s.match(/(\d+)b/i) || [0, 0])[1]);
-    return (version(b) - version(a)) || (sz(b) - sz(a));
-  });
+  const has = (id) => ids.includes(id) ? [id] : [];
+  const rest = (a, ...skip) => a.filter((i) => !skip.includes(i));
+  const gemma = ids.filter((i) => /gemma/.test(i) && i !== 'gemma-4-31b-it' && i !== 'gemma-4-26b-a4b-it').sort(byNewest);
   const uniq = (a) => [...new Set(a)];
-  return { smart: uniq([...pro, ...flash, ...gemma]), fast: uniq([...lite, ...flash, ...gemma]) };
+  return {
+    smart: uniq([...g4, ...flash, ...pro, ...has('gemma-4-31b-it'), ...lite, ...has('gemma-4-26b-a4b-it'), ...gemma]),
+    fast: uniq([...rest(lite, 'gemini-flash-lite-latest'), ...has('gemini-flash-lite-latest'), ...has('gemma-4-26b-a4b-it'), ...has('gemma-4-31b-it'), ...flash, ...gemma]),
+  };
+}
+
+const THOUGHT_OPEN = /^\s*<(thought|think)>/i;
+// Strip any leading <thought>...</thought> / <think>...</think> blocks (Gemma 4 replies start with one).
+export function stripThought(text) {
+  let s = String(text ?? '');
+  for (;;) {
+    const m = s.match(/^\s*<(thought|think)>[\s\S]*?<\/\1>\s*/i);
+    if (!m) return s;
+    s = s.slice(m[0].length);
+  }
+}
+
+// Streaming version: push(chunk) returns the text safe to emit; buffers until a leading block closes.
+export function createThoughtStripper() {
+  let buf = '', decided = false;
+  const maybeOpen = (t) => ['<thought>', '<think>'].some((o) => o.startsWith(t.toLowerCase()) || t.toLowerCase().startsWith(o));
+  return {
+    push(chunk) {
+      if (decided) return chunk;
+      buf += chunk;
+      const t = buf.trimStart();
+      if (!t) return '';
+      if (THOUGHT_OPEN.test(t)) {
+        const out = stripThought(t);
+        if (out === t) return ''; // closing tag not seen yet
+        decided = true; buf = '';
+        return out;
+      }
+      if (maybeOpen(t)) return '';
+      decided = true; const out = buf; buf = '';
+      return out;
+    },
+    end() { const out = buf; buf = ''; decided = true; return out; },
+  };
 }
 
 async function models(env, fetchImpl) {
@@ -74,7 +115,7 @@ export async function googleChat(messages, { tier = 'smart', env = process.env, 
   const list = await candidates(tier, env, fetchImpl);
   if (!list.length) throw new Error('all Google models cooling down');
   let last;
-  for (const model of list.slice(0, 4)) {
+  for (const model of list.slice(0, 5)) {
     try {
       const r = await fetchImpl(`${BASE}/openai/chat/completions`, {
         method: 'POST',
@@ -91,12 +132,13 @@ export async function googleChat(messages, { tier = 'smart', env = process.env, 
         const ra = Number(r.headers?.get?.('retry-after')) || 0;
         const failover = [429, 403, 404].includes(r.status) || r.status >= 500 || /RESOURCE_EXHAUSTED/.test(body);
         if (!failover) throw Object.assign(new Error(`HTTP ${r.status}`), { code: 'FATAL' });
-        cool(model, ra ? ra * 1000 : r.status === 429 ? 60000 : 300000);
+        const zeroQuota = r.status === 429 && /limit:\s*0\b|check your plan and billing/i.test(body);
+        cool(model, zeroQuota ? COOL_ZERO_QUOTA : r.status >= 500 ? COOL_BUSY : ra ? ra * 1000 : r.status === 429 ? 60000 : 300000);
         last = new Error(`HTTP ${r.status}`);
         continue;
       }
       const j = await r.json();
-      const text = j.choices?.[0]?.message?.content ?? '';
+      const text = stripThought(j.choices?.[0]?.message?.content ?? '');
       return { text, model, provider: 'google', raw: j };
     } catch (e) {
       if (e.code === 'GEO' || e.code === 'FATAL') throw e;

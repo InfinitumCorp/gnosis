@@ -11,7 +11,8 @@ const ok = (t) => res(200, { choices: [{ message: { content: t } }] });
 
 test('rankModels tiers, drops non-text models', () => {
   const r = rankModels(LIST.models);
-  assert.equal(r.smart[0], 'gemini-2.5-pro');
+  assert.equal(r.smart[0], 'gemini-2.5-flash');
+  assert.ok(r.smart.indexOf('gemini-2.5-pro') < r.smart.indexOf('gemma-3-27b-it'));
   assert.equal(r.fast[0], 'gemini-2.5-flash-lite');
   assert.ok(![...r.smart, ...r.fast].some((m) => /embed|tts/.test(m)));
   assert.ok(r.smart.includes('gemma-3-27b-it'));
