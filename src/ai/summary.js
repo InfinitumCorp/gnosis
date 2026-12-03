@@ -1,7 +1,7 @@
 // Plain-language exposure summary of a finished scan, written by Google's free Gemini tier (auto/best).
 // Input is only the public scan result (grades, finding titles/details); never keys or private content.
 // Any failure (no key, geo-block, quota) returns null and the scan result is unchanged.
-import { googleAvailable, googleChat } from './google.js';
+import { aiAvailable, aiChat } from './router.js';
 
 export function summaryPrompt(scan) {
   const lines = [];
@@ -16,9 +16,9 @@ export function summaryPrompt(scan) {
 
 export async function aiSummary(scan, opts = {}) {
   const env = opts.env || process.env;
-  if (!googleAvailable(env)) return null;
+  if (!aiAvailable(env)) return null;
   try {
-    const r = await googleChat(summaryPrompt(scan), { tier: 'fast', max_tokens: 400, ...opts });
+    const r = await aiChat(summaryPrompt(scan), { tier: 'fast', max_tokens: 400, ...opts });
     const text = (r.text || '').trim();
     return text ? { text, model: r.model, provider: r.provider } : null;
   } catch { return null; }
