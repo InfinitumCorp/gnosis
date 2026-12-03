@@ -5,6 +5,7 @@ import { scanEmail } from './email.js';
 import { scanWeb } from './web.js';
 import { scanCt } from './ct.js';
 import { scanNarrative } from './narrative.js';
+import { aiSummary } from '../ai/summary.js';
 import { pillarScore, grade, overall, priorities } from './score.js';
 
 export const SCAN_VERSION = '0.1.0';
@@ -44,7 +45,7 @@ export async function runScan(input, { name, narrative = true, external = proces
   };
   for (const p of Object.values(pillars)) p.grade = grade(p.score);
 
-  return {
+  const result = {
     product: '{GNOSIS}',
     edition,
     version: SCAN_VERSION,
@@ -57,4 +58,7 @@ export async function runScan(input, { name, narrative = true, external = proces
     sections,
     priorities: priorities([...selfFindings, ...nar.findings]),
   };
+  const ai = external ? await aiSummary(result) : null;
+  if (ai) result.aiSummary = ai;
+  return result;
 }
