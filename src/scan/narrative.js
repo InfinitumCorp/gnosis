@@ -37,9 +37,14 @@ export const RISK_TERMS = [
   'misconduct', 'resigns', 'indicted', 'default', 'delisted',
 ];
 
+// Common multi-part public suffixes (co.uk, com.au, …): the registrable name is one label earlier.
+const SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'mil', 'ne', 'nom', 'or', 'gen', 'asn', 'gouv', 'ltd', 'plc']);
+
 export function orgNameFromDomain(domain) {
-  const label = domain.split('.').slice(-2, -1)[0] || domain;
-  return label.replace(/[-_]+/g, ' ');
+  const parts = String(domain).split('.').filter(Boolean);
+  const tld = parts.at(-1) || '';
+  const idx = tld.length === 2 && SECOND_LEVEL.has((parts.at(-2) || '').toLowerCase()) ? parts.length - 3 : parts.length - 2;
+  return (parts[idx] || domain).replace(/[-_]+/g, ' ');
 }
 
 // Mean and standard deviation of the baseline, then a z-score for the most recent days.
