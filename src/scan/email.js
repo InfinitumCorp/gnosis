@@ -22,17 +22,25 @@ export function spfVerdict(spf) {
   return { '+': 'open', '-': 'strict', '~': 'soft', '?': 'neutral' }[q];
 }
 
+// Classify MX answers. A null MX (RFC 7505, exchange ".") means the domain accepts no mail,
+// so a lone null record must not be reported as a mail server or trigger mail-transport checks.
+export function mxStatus(answers) {
+  const mx = (answers || []).filter((m) => m.exchange);
+  return { sendsMail: mx.length > 0, nullMx: (answers || []).length > 0 && mx.length === 0, mx };
+}
+
 export async function scanEmail(domain) {
   const out = [];
   const unknown = (id, title) => finding(id, title, 'info', 'This could not be checked from here right now (the DNS lookup did not complete).', null, 0);
   const [mxR, rootTxt, dmarcTxt, stsTxt, rptTxt] = await Promise.all([
     tryDns(domain, 'MX'), txt(domain), txt(`_dmarc.${domain}`), txt(`_mta-sts.${domain}`), txt(`_smtp._tls.${domain}`),
   ]);
-  const mx = mxR ? mxR.answers : [];
-  const sendsMail = mx.length > 0;
+  const { mx, nullMx, sendsMail } = mxStatus(mxR ? mxR.answers : []);
 
   out.push(mxR
-    ? finding('mail.mx', 'Mail servers', 'info', sendsMail ? `Mail is handled by ${[...mx].sort((a, b) => a.priority - b.priority).slice(0, 3).map((m) => m.exchange).join(', ')}.` : 'No MX record: this domain does not receive email.', null, 0)
+    ? finding('mail.mx', 'Mail servers', 'info', nullMx
+      ? 'This domain publishes a null MX record and does not accept email.'
+      : sendsMail ? `Mail is handled by ${[...mx].sort((a, b) => a.priority - b.priority).slice(0, 3).map((m) => m.exchange).join(', ')}.` : 'No MX record: this domain does not receive email.', null, 0)
     : unknown('mail.mx', 'Mail servers'));
 
   const spfRecords = rootTxt ? rootTxt.filter((r) => /^v=spf1\b/i.test(r)) : null;

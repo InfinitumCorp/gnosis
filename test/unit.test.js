@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeDomain, isPublicAddress } from '../src/scan/util.js';
-import { spfVerdict, parseDmarc } from '../src/scan/email.js';
+import { spfVerdict, parseDmarc, mxStatus } from '../src/scan/email.js';
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
@@ -36,6 +36,13 @@ test('spfVerdict reads the all mechanism', () => {
   assert.equal(spfVerdict('v=spf1 +all'), 'open');
   assert.equal(spfVerdict('v=spf1 all'), 'open');
   assert.equal(spfVerdict('v=spf1 include:x.com'), 'neutral');
+});
+
+test('a lone null MX is not treated as receiving mail', () => {
+  assert.deepEqual(mxStatus([]), { sendsMail: false, nullMx: false, mx: [] });
+  assert.deepEqual(mxStatus([{ priority: 0, exchange: '' }]), { sendsMail: false, nullMx: true, mx: [] });
+  assert.deepEqual(mxStatus([{ priority: 10, exchange: 'mail.example.com' }]), { sendsMail: true, nullMx: false, mx: [{ priority: 10, exchange: 'mail.example.com' }] });
+  assert.deepEqual(mxStatus([{ priority: 0, exchange: '' }, { priority: 10, exchange: 'mail.example.com' }]), { sendsMail: true, nullMx: false, mx: [{ priority: 10, exchange: 'mail.example.com' }] });
 });
 
 test('parseDmarc reads tags', () => {
