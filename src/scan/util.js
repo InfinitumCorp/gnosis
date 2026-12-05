@@ -23,7 +23,28 @@ export function normalizeDomain(input) {
   return s;
 }
 
+function ipv6Groups(ip) {
+  let s = String(ip).toLowerCase().replace(/%.*$/, '');
+  const dotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (dotted) {
+    const p = dotted[1].split('.').map(Number);
+    if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    s = s.slice(0, -dotted[1].length) + `${((p[0] << 8) | p[1]).toString(16)}:${((p[2] << 8) | p[3]).toString(16)}`;
+  }
+  const parts = s.split('::');
+  if (parts.length > 2) return null;
+  const head = parts[0] ? parts[0].split(':') : [];
+  const tail = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const missing = 8 - head.length - tail.length;
+  if (parts.length === 1 ? head.length !== 8 : missing < 1) return null;
+  const raw = [...head, ...(parts.length === 2 ? Array(missing).fill('0') : []), ...tail];
+  if (raw.length !== 8 || raw.some((h) => !/^[0-9a-f]{1,4}$/.test(h))) return null;
+  return raw.map((h) => parseInt(h, 16));
+}
+const embeddedV4 = (g, i) => `${g[i] >> 8}.${g[i] & 255}.${g[i + 1] >> 8}.${g[i + 1] & 255}`;
+
 // Private, loopback, link-local, CGNAT, multicast and reserved ranges are never fetched (SSRF guard).
+// IPv4-mapped, NAT64 and 6to4 are judged by the IPv4 address they carry, in dotted or hex form.
 export function isPublicAddress(ip) {
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split('.').map(Number);
@@ -37,11 +58,18 @@ export function isPublicAddress(ip) {
     return true;
   }
   if (net.isIPv6(ip)) {
-    const x = ip.toLowerCase();
-    if (x === '::' || x === '::1') return false;
-    if (x.startsWith('fe8') || x.startsWith('fe9') || x.startsWith('fea') || x.startsWith('feb')) return false;
-    if (x.startsWith('fc') || x.startsWith('fd') || x.startsWith('ff')) return false;
-    if (x.startsWith('::ffff:')) return isPublicAddress(x.slice(7));
+    const g = ipv6Groups(ip);
+    if (!g) return false;
+    const zeros = (n) => g.slice(0, n).every((x) => x === 0);
+    if (zeros(5) && g[5] === 0xffff) return isPublicAddress(embeddedV4(g, 6));
+    if (zeros(6)) return false;
+    if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return isPublicAddress(embeddedV4(g, 6));
+    if (g[0] === 0x64 && g[1] === 0xff9b) return false;
+    if (g[0] === 0x2002) return isPublicAddress(embeddedV4(g, 1));
+    if (g[0] === 0x2001 && (g[1] === 0 || g[1] === 0xdb8)) return false;
+    if ((g[0] & 0xfe00) === 0xfc00) return false;
+    if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) return false;
+    if ((g[0] & 0xff00) === 0xff00) return false;
     return true;
   }
   return false;
