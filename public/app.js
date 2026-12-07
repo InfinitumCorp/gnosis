@@ -22,7 +22,7 @@
     const svgNS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNS, 'svg');
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'chart'); svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'News volume (ink) and tone (blue) over 30 days');
+    svg.setAttribute('aria-label', 'News volume (ink) and tone (grey) over 30 days');
     const line = (vals, color, lo, hi) => {
       if (vals.length < 2) return;
       const span = hi - lo || 1;
@@ -32,7 +32,7 @@
       svg.append(pl);
     };
     const v = volume.map((d) => d.value); line(v, '#111820', 0, Math.max(...v, 1));
-    const t = tone.map((d) => d.value); if (t.length) line(t, '#2454dd', Math.min(...t, -5), Math.max(...t, 5));
+    const t = tone.map((d) => d.value); if (t.length) line(t, '#52606b', Math.min(...t, -5), Math.max(...t, 5));
     return svg;
   }
 
