@@ -381,3 +381,12 @@ test('TLS: only protocol-version handshake failures trigger the legacy (TLS 1.0/
   assert.equal(isProtocolError(new Error('TLS timed out')), false);
   assert.equal(isProtocolError(null), false);
 });
+
+test('tlsReason turns connection errors into short plain reasons', async () => {
+  const { tlsReason } = await import('../src/scan/web.js');
+  assert.equal(tlsReason({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 1.2.3.4:443' }), 'connection refused');
+  assert.equal(tlsReason(new Error('TLS timed out')), 'timed out');
+  assert.equal(tlsReason({ code: 'EPROTO', message: 'D45E0000:error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure' }), 'TLS handshake failed');
+  assert.equal(tlsReason({ code: 'ECONNRESET' }), 'connection reset');
+  assert.equal(tlsReason(null), '');
+});

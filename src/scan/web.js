@@ -27,6 +27,18 @@ export function certFacts(sock, c) {
 const LEGACY = { minVersion: 'TLSv1', ciphers: 'DEFAULT:@SECLEVEL=0' };
 export const isProtocolError = (e) => /UNSUPPORTED_PROTOCOL|WRONG_VERSION|VERSION_TOO_LOW|NO_PROTOCOLS|HANDSHAKE_FAILURE|NO_SHARED_CIPHER|alert protocol version/i.test(`${e?.code || ''} ${e?.message || ''}`);
 
+// A short, plain reason for a failed TLS connection (OpenSSL messages are unreadable in a report).
+export function tlsReason(e) {
+  const t = `${e?.code || ''} ${e?.message || ''}`;
+  if (/ECONNREFUSED/.test(t)) return 'connection refused';
+  if (/timed out|ETIMEDOUT|TimeoutError/i.test(t)) return 'timed out';
+  if (/ECONNRESET|socket hang up|EPIPE/i.test(t)) return 'connection reset';
+  if (/ENOTFOUND|EAI_AGAIN|ENODATA/.test(t)) return 'no address';
+  if (/ENOTPUBLIC/.test(t)) return 'not a public address';
+  if (/SSL|TLS|EPROTO|handshake|wrong version/i.test(t)) return 'TLS handshake failed';
+  return '';
+}
+
 export async function certInfo(host, port = 443) {
   try { return await certInfoOnce(host, port, {}); } catch (e) {
     if (!isProtocolError(e)) throw e;
@@ -192,9 +204,11 @@ export async function scanWeb(domain) {
 
   // TLS certificate
   let cert = null;
-  try { cert = await withTimeout(certInfo(domain), 9000, 'TLS'); } catch (e) { facts.tlsError = e.message; }
+  try { cert = await withTimeout(certInfo(domain), 9000, 'TLS'); } catch (e) { facts.tlsError = e.message; facts.tlsReason = tlsReason(e); }
   if (!cert) {
-    out.push(finding('web.tls', 'HTTPS certificate', 'fail', 'No HTTPS service answered on port 443.', 'Serve the site over HTTPS with a valid certificate.', 3));
+    // Say why (refused, timed out, handshake error): a timeout can be transient, a refusal is not.
+    const why = facts.tlsReason;
+    out.push(finding('web.tls', 'HTTPS certificate', 'fail', `No HTTPS service answered on port 443${why ? ` (${why})` : ''}.`, 'Serve the site over HTTPS with a valid certificate.', 3));
   } else {
     facts.tls = cert;
     const days = cert.validTo ? Math.floor((Date.parse(cert.validTo) - Date.now()) / 86400000) : null;
