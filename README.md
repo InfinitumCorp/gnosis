@@ -8,7 +8,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - `npm start` - server on `PORT` (default 8787). Configuration: see `.env.example`.
 - `npm test` - unit tests (no network; AI providers are mocked).
 - `npm run scan -- example.com` - one scan from the command line (needs network). Input may be a URL or an
-  internationalized name (`münchen.de` is scanned as `xn--mnchen-3ya.de`); bad input exits with code 2.
+  internationalized name (`münchen.de` is scanned as `xn--mnchen-3ya.de`); bad input, or a name with no
+  DNS records at all (typo, lapsed domain), is refused (HTTP 400; CLI exit code 2).
 - `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
 - Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
   `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log, no analytics, no public seals).
