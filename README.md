@@ -39,7 +39,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - Mail: when `_mta-sts` is published and the domain has MX hosts, the policy at
   `https://mta-sts.<domain>/.well-known/mta-sts.txt` is fetched the way a sending server does (valid
   certificate, no redirects, HTTP 200). Only `mode: enforce` covering every MX passes; `testing`, `none`, or an
-  unreadable policy is a warning. A DMARC record without a valid `p=` is a fail.
+  unreadable policy is a warning. A DMARC record without a valid `p=` is a fail; a `rua=` that is a bare
+  address rather than a `mailto:` URI is a warning (receivers send no reports to it).
 - AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
 - Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage"). AI summary: the configured LLM providers (below).
@@ -56,7 +57,7 @@ When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-lang
 
 ## Add any LLM (by configuration only)
 Set `AI_PROVIDERS_JSON` (or point `AI_PROVIDERS_FILE` at a JSON file) to an array of providers. No code change needed. Fields: `name`, `kind` (`openai` = any OpenAI-compatible server, `anthropic` = Messages API, `gemini` = the Google provider), `baseUrl`, `apiKeyEnv` (the NAME of the env var holding the key), `smart` / `fast` (list tried in order, or `"auto"` to discover via `GET /models`), `priority` (Google is 10; lower runs first; default 50), optional `headers` (no secrets) and `enabled`.
-Keys are never stored in the JSON: an entry with a literal key, a secret header, or credentials in the URL is rejected, and a bad entry is skipped with one warning. Failover and cool-downs match the Google provider (429/5xx/timeout moves on; zero-quota cools 24 h). `AI_PROVIDER_ORDER=google,mistral` overrides priority. If every provider fails, the scan is returned unchanged.
+Keys are never stored in the JSON: an entry with a literal key, a credential-named header (`Authorization`, `Cookie`, anything with key, token, secret or password in its name), or credentials in the URL is rejected, and a bad entry is skipped with one warning. Failover and cool-downs match the Google provider (429/5xx/timeout moves on; zero-quota cools 24 h). `AI_PROVIDER_ORDER=google,mistral` overrides priority. If every provider fails, the scan is returned unchanged.
 
 ```json
 [
