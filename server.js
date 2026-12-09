@@ -74,6 +74,12 @@ export function allow(ip, limit = Number(process.env.GNOSIS_SCANS_PER_HOUR || 12
   list.push(now); hits.set(ip, list); return true;
 }
 
+// Give back the newest slot (a scan refused as bad input, e.g. a domain with no DNS records, is not a scan).
+export function refund(ip) {
+  const list = hits.get(ip);
+  if (list?.length) list.pop();
+}
+
 function send(res, status, body, headers = {}) {
   const isBuf = Buffer.isBuffer(body);
   const payload = isBuf || typeof body === 'string' ? body : JSON.stringify(body);
@@ -159,7 +165,8 @@ export async function handle(req, res) {
         if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.cached', domain, sub: who?.sub || null, ip: clientIp(req) });
         return send(res, 200, { ...hit.scan, cached: true });
       }
-      if (!allow(clientIp(req))) return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' });
+      const ip = clientIp(req);
+      if (!allow(ip)) return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' });
       // Identical scans already running are shared rather than started again (each one queues GDELT calls).
       let job = inflight.get(key);
       if (!job) {
@@ -168,7 +175,8 @@ export async function handle(req, res) {
           .finally(() => inflight.delete(key));
         inflight.set(key, job);
       }
-      const scan = await job;
+      let scan;
+      try { scan = await job; } catch (e) { if (e.status === 400) refund(ip); throw e; }
       if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan', domain, sub: who?.sub || null, ip: clientIp(req), grade: scan.overall.grade });
       return send(res, 200, scan);
     }

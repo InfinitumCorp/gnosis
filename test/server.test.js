@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, _sizesForTests } from '../server.js';
+import { handle, allow, refund, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -156,4 +156,13 @@ test('website requests: private IP literals refused; responses become standard R
     const slow = await request(`${base}/slow`, { lookup: anyLookup, timeoutMs: 300 });
     await assert.rejects(slow.text());
   } finally { srv.closeAllConnections?.(); srv.close(); }
+});
+
+test('a refused scan (bad input) gives its rate-limit slot back', () => {
+  const now = Date.now();
+  for (let i = 0; i < 3; i++) assert.equal(allow('refund-ip', 3, now), true);
+  assert.equal(allow('refund-ip', 3, now), false);
+  refund('refund-ip');
+  assert.equal(allow('refund-ip', 3, now), true);
+  refund('nobody-ip'); // no entry: no-op
 });
