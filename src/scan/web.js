@@ -317,6 +317,11 @@ export async function scanWeb(domain) {
   const securityTxtP = !cert ? [] : (async (out) => {
     try {
       const r = await get(`https://${host}/.well-known/security.txt`, { redirect: 'follow' });
+      // Blocked or failing (WAF 401/403, 429, 5xx) says nothing about whether the file exists.
+      if (r.status === 401 || r.status === 403 || r.status === 429 || r.status >= 500) {
+        r.body?.cancel().catch(() => {});
+        throw new Error(`HTTP ${r.status}`);
+      }
       const body = r.ok ? await readCapped(r, 32768) : (r.body?.cancel().catch(() => {}), '');
       const st = r.ok ? securityTxtStatus(body, Date.now(), r.headers.get('content-type')) : 'missing';
       out.push(st === 'ok'
