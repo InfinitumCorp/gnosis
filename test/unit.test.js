@@ -542,3 +542,36 @@ test('recentPoints: the last 3 days of a timeline, whatever its resolution', asy
   assert.equal(recentPoints([{ date: 'garbage', value: 1 }]), 3);
   assert.equal(recentPoints([]), 3);
 });
+
+test('spfLookupCount collects include: targets without exactly one SPF record', async () => {
+  const zone = { 'ok.test': ['v=spf1 ip4:1.2.3.4 -all'], 'none.test': ['google-site-verification=x'], 'two.test': ['v=spf1 -all', 'v=spf1 ~all'], 'red.test': [] };
+  const look = async (n) => zone[n] ?? [];
+  const broken = [];
+  assert.equal(await spfLookupCount('v=spf1 include:ok.test include:none.test include:two.test include:gone.test -all', look, { broken }), 4);
+  assert.deepEqual(broken, ['none.test', 'two.test', 'gone.test']);
+  const b2 = [];
+  await spfLookupCount('v=spf1 redirect=red.test', look, { broken: b2 });
+  assert.deepEqual(b2, []); // a broken redirect is reported by resolveSpfVerdict, not here
+});
+
+test('scanEmail SPF: a broken include is a fail (mocked DoH)', async () => {
+  const { scanEmail } = await import('../src/scan/email.js');
+  const txt = { 'inc.test': ['v=spf1 include:_spf.inc.test include:gone.inc.test -all'], '_spf.inc.test': ['v=spf1 ip4:192.0.2.1 -all'], 'good.test': ['v=spf1 include:_spf.inc.test -all'] };
+  const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
+  process.env.GNOSIS_OFFLINE = '0';
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    const name = u.searchParams.get('name').replace(/\.$/, ''), type = u.searchParams.get('type');
+    const Answer = type === 'TXT' ? (txt[name] || []).map((r) => ({ type: 16, data: `"${r}"` })) : [];
+    return new Response(JSON.stringify({ Status: 0, Answer }), { status: 200 });
+  };
+  try {
+    const spf = async (d) => (await scanEmail(d)).findings.find((f) => f.id === 'mail.spf');
+    const bad = await spf('inc.test');
+    assert.equal(bad.status, 'fail'); assert.match(bad.detail, /includes gone\.inc\.test/);
+    assert.equal((await spf('good.test')).status, 'pass');
+  } finally {
+    globalThis.fetch = realFetch;
+    if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
+  }
+});
