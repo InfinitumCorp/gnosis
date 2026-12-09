@@ -29,7 +29,7 @@ export const isProtocolError = (e) => /UNSUPPORTED_PROTOCOL|WRONG_VERSION|VERSIO
 
 // A short, plain reason for a failed TLS connection (OpenSSL messages are unreadable in a report).
 export function tlsReason(e) {
-  const t = `${e?.code || ''} ${e?.message || ''}`;
+  const t = `${e?.code || ''} ${e?.name === 'TimeoutError' ? 'TimeoutError' : ''} ${e?.message || ''}`;
   if (/ECONNREFUSED/.test(t)) return 'connection refused';
   if (/timed out|ETIMEDOUT|TimeoutError/i.test(t)) return 'timed out';
   if (/ECONNRESET|socket hang up|EPIPE/i.test(t)) return 'connection reset';

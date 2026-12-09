@@ -1,6 +1,7 @@
 // Email impersonation defense: can someone send mail that looks like it came from this domain?
 import { tryDns } from './resolve.js';
-import { finding, withTimeout } from './util.js';
+import { assertPublicHost, finding, withTimeout } from './util.js';
+import { request, readCapped, tlsReason } from './web.js';
 
 // null = lookup failed (unknown), [] = no records.
 const txt = async (name) => { const r = await tryDns(name, 'TXT'); return r ? r.answers : null; };
@@ -85,6 +86,42 @@ export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 
   };
   try { await walk(spf); } catch { return null; }
   return count;
+}
+
+// MTA-STS policy file (RFC 8461 3.2): "key: value" lines. Returns { mode, mx, maxAge } or null when the
+// body is not a valid STSv1 policy (wrong version, or a mode other than enforce/testing/none).
+export function parseMtaStsPolicy(body) {
+  const kv = { mx: [] };
+  for (const line of String(body || '').split(/\r?\n/)) {
+    const m = line.match(/^\s*([a-z_]+)\s*:\s*(.*?)\s*$/i);
+    if (!m) continue;
+    const k = m[1].toLowerCase();
+    if (k === 'mx') kv.mx.push(m[2].toLowerCase());
+    else if (!(k in kv)) kv[k] = m[2];
+  }
+  const mode = String(kv.mode || '').toLowerCase();
+  if (kv.version !== 'STSv1' || !['enforce', 'testing', 'none'].includes(mode)) return null;
+  return { mode, mx: kv.mx, maxAge: Number(kv.max_age) || null };
+}
+
+// Fetch the policy the way a sending server does (RFC 8461 3.3): HTTPS with a valid certificate,
+// no redirects, 200 only. Returns { policy } | { problem } (the policy is definitely not usable) |
+// { unknown } (a timeout or reset: it may work for senders, it just did not answer us).
+export async function fetchMtaStsPolicy(domain, { fetchUrl = (u) => request(u, { timeoutMs: 8000 }), checkHost = assertPublicHost } = {}) {
+  const host = `mta-sts.${domain}`;
+  try {
+    await checkHost(host);
+    const r = await fetchUrl(`https://${host}/.well-known/mta-sts.txt`);
+    const body = await readCapped(r, 64 * 1024);
+    if (r.status !== 200) return { problem: `the policy file returned HTTP ${r.status}${r.status >= 300 && r.status < 400 ? ' (senders do not follow redirects)' : ''}` };
+    const policy = parseMtaStsPolicy(body);
+    return policy ? { policy } : { problem: 'the policy file is not a valid STSv1 policy' };
+  } catch (e) {
+    // Certificate errors (expired, wrong name) are why senders refuse a policy, so they are named.
+    const why = /CERT|certificate/i.test(`${e?.code} ${e?.message}`) ? 'invalid certificate' : tlsReason(e) || 'request failed';
+    if (/timed out|reset/.test(why) || e?.code === 'EAI_AGAIN') return { unknown: e?.code === 'EAI_AGAIN' ? 'DNS lookup failed' : why };
+    return { problem: `the policy file at https://${host}/ could not be fetched (${why})` };
+  }
 }
 
 // Classify MX answers. A null MX (RFC 7505, exchange ".") means the domain accepts no mail,
@@ -189,11 +226,22 @@ export async function scanEmail(domain) {
   }
 
   if (sendsMail && mtaSts !== undefined && tlsRpt !== undefined) {
+    const T = 'Encrypted mail delivery (MTA-STS)';
+    // The TXT record only announces a policy; the policy file says whether senders must use TLS.
+    const pol = stsCount === 1 ? await withTimeout(fetchMtaStsPolicy(domain), 10000, 'MTA-STS policy').catch(() => ({ unknown: 'timed out' })) : null;
     out.push(stsCount > 1
-      ? finding('mail.mtasts', 'Encrypted mail delivery (MTA-STS)', 'warn', 'More than one MTA-STS TXT record: senders ignore MTA-STS entirely, so mail can be downgraded to plaintext.', 'Keep a single v=STSv1 record at _mta-sts.', 1)
-      : mtaSts
-      ? finding('mail.mtasts', 'Encrypted mail delivery (MTA-STS)', 'pass', 'MTA-STS is published, so senders must use TLS to reach you.', null, 1)
-      : finding('mail.mtasts', 'Encrypted mail delivery (MTA-STS)', 'warn', 'No MTA-STS policy: mail to you can be downgraded to plaintext in transit.', 'Publish an MTA-STS policy and the _mta-sts TXT record.', 1));
+      ? finding('mail.mtasts', T, 'warn', 'More than one MTA-STS TXT record: senders ignore MTA-STS entirely, so mail can be downgraded to plaintext.', 'Keep a single v=STSv1 record at _mta-sts.', 1)
+      : !mtaSts
+      ? finding('mail.mtasts', T, 'warn', 'No MTA-STS policy: mail to you can be downgraded to plaintext in transit.', 'Publish an MTA-STS policy and the _mta-sts TXT record.', 1)
+      : pol.policy?.mode === 'enforce'
+      ? finding('mail.mtasts', T, 'pass', 'MTA-STS is published in enforce mode, so senders must use TLS to reach you.', null, 1)
+      : pol.policy?.mode === 'testing'
+      ? finding('mail.mtasts', T, 'warn', 'MTA-STS is in testing mode: senders only report TLS failures and still deliver, so mail can be downgraded to plaintext.', 'Set mode: enforce in the policy file once TLS-RPT reports are clean.', 1)
+      : pol.policy
+      ? finding('mail.mtasts', T, 'warn', 'The MTA-STS policy sets mode: none, which switches MTA-STS off.', 'Set mode: enforce in the policy file.', 1)
+      : pol.problem
+      ? finding('mail.mtasts', T, 'warn', `The _mta-sts record is published but ${pol.problem}, so senders apply no policy.`, `Serve a valid policy at https://mta-sts.${domain}/.well-known/mta-sts.txt (HTTP 200, valid certificate, no redirect).`, 1)
+      : finding('mail.mtasts', T, 'info', `The _mta-sts record is published, but its policy file could not be read from here right now (${pol.unknown}).`, null, 0));
     out.push(tlsRpt
       ? finding('mail.tlsrpt', 'Mail TLS reporting', 'pass', 'TLS-RPT reports are enabled.', null, 0)
       : finding('mail.tlsrpt', 'Mail TLS reporting', 'info', 'No TLS-RPT record, so delivery failures are invisible.', 'Add _smtp._tls with rua=mailto:...', 0));

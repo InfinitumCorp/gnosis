@@ -399,3 +399,30 @@ test('tlsReason turns connection errors into short plain reasons', async () => {
   assert.equal(tlsReason({ code: 'ECONNRESET' }), 'connection reset');
   assert.equal(tlsReason(null), '');
 });
+
+test('parseMtaStsPolicy reads mode, mx and max_age; rejects invalid policies', async () => {
+  const { parseMtaStsPolicy } = await import('../src/scan/email.js');
+  assert.deepEqual(parseMtaStsPolicy('version: STSv1\r\nmode: enforce\r\nmx: mail.example.com\r\nmx: *.Example.net\r\nmax_age: 86400\r\n'),
+    { mode: 'enforce', mx: ['mail.example.com', '*.example.net'], maxAge: 86400 });
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: testing\n').mode, 'testing');
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: TESTING\n').mode, 'testing');
+  assert.equal(parseMtaStsPolicy('version: STSv2\nmode: enforce\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: strict\n'), null);
+  assert.equal(parseMtaStsPolicy('<html><body>Not found</body></html>'), null);
+  assert.equal(parseMtaStsPolicy(''), null);
+});
+
+test('fetchMtaStsPolicy: 200 + valid policy, non-200/redirect/bad cert are problems, timeouts unknown', async () => {
+  const { fetchMtaStsPolicy } = await import('../src/scan/email.js');
+  const ok = async () => true;
+  const res = (status, body) => async () => new Response(body, { status });
+  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(200, 'version: STSv1\nmode: testing\n') })).policy.mode, 'testing');
+  assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(404, 'nope') })).problem, /HTTP 404/);
+  assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(301, '') })).problem, /redirects/);
+  assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(200, '<html>soft 404</html>') })).problem, /not a valid/);
+  const fail = (e) => async () => { throw e; };
+  assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail(Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' })) })).problem, /invalid certificate/);
+  assert.match((await fetchMtaStsPolicy('a.com', { checkHost: fail(Object.assign(new Error('getaddrinfo ENOTFOUND mta-sts.a.com'), { code: 'ENOTFOUND' })) })).problem, /no address/);
+  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail(Object.assign(new Error('timeout'), { name: 'TimeoutError' })) })).unknown, 'timed out');
+  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail({ code: 'ECONNRESET' }) })).unknown, 'connection reset');
+});
