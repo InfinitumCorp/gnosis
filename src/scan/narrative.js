@@ -65,6 +65,16 @@ export function spike(values, recentDays = 3) {
   return { z: (r - mean) / sd, recent: r, baseline: mean };
 }
 
+// How many points of a GDELT timeline fall in its last `days` days. The spike test compares those with
+// the rest, so it must not assume one point per day (GDELT picks the resolution). Falls back to `days`
+// when the dates cannot be read (YYYYMMDDTHHMMSSZ).
+export function recentPoints(series, days = 3) {
+  const ts = series.map((d) => { const m = String(d.date || '').match(/^(\d{4})(\d{2})(\d{2})T?(\d{2})?(\d{2})?(\d{2})?Z?$/); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) : NaN; });
+  if (!ts.length || ts.some(Number.isNaN)) return days;
+  const last = ts[ts.length - 1];
+  return Math.max(1, ts.filter((t) => t > last - days * 86400000).length);
+}
+
 export function riskShare(titles) {
   if (!titles.length) return { share: 0, hits: [] };
   const hits = [];
@@ -123,7 +133,7 @@ export async function scanNarrative(domain, name) {
   const total = volume.reduce((a, b) => a + b.value, 0);
   const tones = toneSeries.map((d) => d.value).filter((v) => v !== 0);
   const avgTone = tones.length ? tones.reduce((a, b) => a + b, 0) / tones.length : null;
-  const sp = spike(volume.map((d) => d.value));
+  const sp = spike(volume.map((d) => d.value), recentPoints(volume));
   const risk = riskShare(articles.map((a) => a.title || ''));
 
   Object.assign(facts, {

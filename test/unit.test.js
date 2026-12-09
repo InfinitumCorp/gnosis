@@ -532,3 +532,13 @@ test('riskShare matches plural risk words (sanctions, lawsuits, outages, breache
   const r = riskShare(['New sanctions hit Acme', 'Acme faces two lawsuits', 'Outages hit Acme cloud', 'Acme data breaches revealed', 'Acme penalties grow', 'Acme files leaked', 'Acme wins award']);
   assert.equal(r.hits.length, 6);
 });
+
+test('recentPoints: the last 3 days of a timeline, whatever its resolution', async () => {
+  const { recentPoints } = await import('../src/scan/narrative.js');
+  const day = (i) => ({ date: `202611${String(i).padStart(2, '0')}T000000Z`, value: 1 });
+  assert.equal(recentPoints(Array.from({ length: 30 }, (_, i) => day(i + 1))), 3);
+  const hourly = Array.from({ length: 24 * 10 }, (_, i) => ({ date: new Date(Date.UTC(2026, 10, 1) + i * 3600000).toISOString().replace(/[-:]/g, '').replace(/\.\d+/, ''), value: 1 }));
+  assert.equal(recentPoints(hourly), 72);
+  assert.equal(recentPoints([{ date: 'garbage', value: 1 }]), 3);
+  assert.equal(recentPoints([]), 3);
+});
