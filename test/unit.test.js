@@ -127,6 +127,23 @@ test('rate limit allows N per hour per IP', () => {
   assert.equal(allow('203.0.113.9', 3, t + 3600001), true);
 });
 
+test('CAA climbs to the parent domain and iodef alone does not restrict issuance (RFC 8659)', async () => {
+  const { findCaa, caaPolicy } = await import('../src/scan/dns.js');
+  const zone = { 'acme.com': [{ tag: 'issue', value: 'letsencrypt.org' }] };
+  const asked = [];
+  const lookup = async (n) => { asked.push(n); return n === 'down.com' ? null : { answers: zone[n] || [] }; };
+  assert.deepEqual(await findCaa('shop.eu.acme.com', lookup), { answers: zone['acme.com'], at: 'acme.com' });
+  assert.deepEqual(asked, ['shop.eu.acme.com', 'eu.acme.com', 'acme.com']);
+  assert.deepEqual(await findCaa('acme.com', lookup), { answers: zone['acme.com'], at: 'acme.com' });
+  assert.deepEqual(await findCaa('nocaa.org', lookup), { answers: [], at: null });
+  assert.equal(await findCaa('www.down.com', lookup), null);
+  assert.equal(asked.includes('com'), false); // never queries the TLD
+
+  assert.deepEqual(caaPolicy([{ tag: 'iodef', value: 'mailto:sec@acme.com' }]), { restricts: false, issuers: [] });
+  assert.deepEqual(caaPolicy([{ tag: 'issue', value: ';' }]), { restricts: true, issuers: [] });
+  assert.deepEqual(caaPolicy([{ tag: 'issue', value: 'digicert.com; cansignhttpexchanges=yes' }, { tag: 'issuewild', value: 'digicert.com' }]), { restricts: true, issuers: ['digicert.com'] });
+});
+
 test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async () => {
   const { httpUpgrade, revealsVersion } = await import('../src/scan/web.js');
   const res = (status, location) => ({ status, headers: new Headers(location ? { location } : {}), body: null });

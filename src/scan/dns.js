@@ -5,9 +5,30 @@ import { finding } from './util.js';
 
 const unknown = (id, title) => finding(id, title, 'info', 'This could not be checked from here right now (the DNS lookup did not complete).', null, 0);
 
+// Relevant CAA record set (RFC 8659 3): the first non-empty set found climbing from the name toward the
+// registrable domain, so shop.example.com is covered by CAA at example.com. Returns { answers, at } or
+// null when a lookup on the way failed (unknown, not "missing").
+export async function findCaa(domain, lookup = tryDns) {
+  const labels = domain.split('.');
+  for (let i = 0; labels.length - i >= 2; i++) {
+    const name = labels.slice(i).join('.');
+    const r = await lookup(name, 'CAA');
+    if (!r) return null;
+    if (r.answers.length) return { answers: r.answers, at: name };
+  }
+  return { answers: [], at: null };
+}
+
+// Which authorities a CAA set allows. restricts=false when it has no issue/issuewild property at all
+// (iodef alone restricts nothing); issuers=[] with restricts=true means issuance is forbidden (issue ";").
+export function caaPolicy(answers) {
+  const props = answers.filter((r) => r.tag === 'issue' || r.tag === 'issuewild');
+  return { restricts: props.length > 0, issuers: [...new Set(props.map((r) => String(r.value).split(';')[0].trim()).filter(Boolean))] };
+}
+
 export async function scanDns(domain) {
   const out = [];
-  const [a, aaaa, ns, caa] = await Promise.all([tryDns(domain, 'A'), tryDns(domain, 'AAAA'), tryDns(domain, 'NS'), tryDns(domain, 'CAA')]);
+  const [a, aaaa, ns, caa] = await Promise.all([tryDns(domain, 'A'), tryDns(domain, 'AAAA'), tryDns(domain, 'NS'), findCaa(domain)]);
 
   if (!a && !aaaa) out.push(unknown('dns.resolve', 'Domain resolves'));
   else if (!(a?.answers.length) && !(aaaa?.answers.length)) out.push(finding('dns.resolve', 'Domain resolves', 'fail', 'No A or AAAA record was found for the apex domain.', 'Publish an A/AAAA record (or confirm the domain is spelled correctly).', 3));
@@ -23,9 +44,14 @@ export async function scanDns(domain) {
 
   if (!caa) out.push(unknown('dns.caa', 'Certificate issuance locked (CAA)'));
   else {
-    const issuers = [...new Set(caa.answers.filter((r) => r.tag === 'issue' || r.tag === 'issuewild').map((r) => r.value.split(';')[0].trim()).filter(Boolean))];
-    out.push(caa.answers.length
-      ? finding('dns.caa', 'Certificate issuance locked (CAA)', 'pass', `Only these authorities may issue certificates: ${issuers.join(', ') || 'see record'}.`, null, 1)
+    const { restricts, issuers } = caaPolicy(caa.answers);
+    const where = caa.at && caa.at !== domain ? ` (inherited from ${caa.at})` : '';
+    out.push(caa.answers.length && restricts
+      ? finding('dns.caa', 'Certificate issuance locked (CAA)', 'pass', issuers.length
+        ? `Only these authorities may issue certificates${where}: ${issuers.join(', ')}.`
+        : `No certificate authority may issue certificates${where}.`, null, 1)
+      : caa.answers.length
+      ? finding('dns.caa', 'Certificate issuance locked (CAA)', 'warn', `A CAA record exists${where} but names no issuer, so any public certificate authority may still issue.`, 'Add CAA issue records naming only the certificate authorities you use.', 1)
       : finding('dns.caa', 'Certificate issuance locked (CAA)', 'warn', 'No CAA record: any public certificate authority may issue certificates for this domain.', 'Add a CAA record naming only the certificate authorities you use.', 1));
   }
 
