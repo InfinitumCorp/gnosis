@@ -14,7 +14,7 @@ export function userinfoUrl(env = process.env) {
 
 export async function whoIs(req, { fetchImpl = fetch, env = process.env } = {}) {
   const h = String(req.headers.authorization || '');
-  const m = h.match(/^Bearer\s+([A-Za-z0-9._~+/=-]{20,4096})$/);
+  const m = h.match(/^Bearer\s+([A-Za-z0-9._~+/=-]{20,4096})$/i); // the scheme name is case-insensitive (RFC 7235)
   if (!m) return null;
   const key = createHash('sha256').update(m[1]).digest('hex');
   const hit = cache.get(key);

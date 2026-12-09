@@ -81,6 +81,7 @@ test('sign-in check asks the Cumulus://ID userinfo endpoint and rejects junk', a
   assert.equal(calls, 1, 'cached');
   const deny = async () => ({ ok: false, json: async () => ({}) });
   assert.equal(await whoIs(req('Bearer ' + 'b'.repeat(40)), { fetchImpl: deny }), null);
+  assert.equal((await whoIs(req('bearer ' + 'c'.repeat(40)), { fetchImpl: ok })).sub, 'u1', 'scheme is case-insensitive');
 });
 
 test('DNS-over-HTTPS answers parse for every record type', () => {
