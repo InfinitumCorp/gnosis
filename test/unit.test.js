@@ -143,9 +143,10 @@ test('CAA climbs to the parent domain and iodef alone does not restrict issuance
   assert.equal(await findCaa('www.down.com', lookup), null);
   assert.equal(asked.includes('com'), false); // never queries the TLD
 
-  assert.deepEqual(caaPolicy([{ tag: 'iodef', value: 'mailto:sec@acme.com' }]), { restricts: false, issuers: [] });
-  assert.deepEqual(caaPolicy([{ tag: 'issue', value: ';' }]), { restricts: true, issuers: [] });
-  assert.deepEqual(caaPolicy([{ tag: 'issue', value: 'digicert.com; cansignhttpexchanges=yes' }, { tag: 'issuewild', value: 'digicert.com' }]), { restricts: true, issuers: ['digicert.com'] });
+  assert.deepEqual(caaPolicy([{ tag: 'iodef', value: 'mailto:sec@acme.com' }]), { restricts: false, issuers: [], wildOnly: false });
+  assert.deepEqual(caaPolicy([{ tag: 'issue', value: ';' }]), { restricts: true, issuers: [], wildOnly: false });
+  assert.deepEqual(caaPolicy([{ tag: 'issuewild', value: 'digicert.com' }]), { restricts: false, issuers: [], wildOnly: true });
+  assert.deepEqual(caaPolicy([{ tag: 'issue', value: 'digicert.com; cansignhttpexchanges=yes' }, { tag: 'issuewild', value: 'letsencrypt.org' }]), { restricts: true, issuers: ['digicert.com'], wildOnly: false });
 });
 
 test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async () => {

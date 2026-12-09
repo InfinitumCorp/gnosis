@@ -24,11 +24,14 @@ export async function findUp(domain, type, lookup = tryDns) {
   return { answers: [], at: null };
 }
 
-// Which authorities a CAA set allows. restricts=false when it has no issue/issuewild property at all
-// (iodef alone restricts nothing); issuers=[] with restricts=true means issuance is forbidden (issue ";").
+// Which authorities a CAA set allows. Only `issue` restricts ordinary certificates (RFC 8659 4.2-4.3):
+// `issuewild` alone limits wildcard certificates and leaves every other name open, and iodef restricts
+// nothing. issuers=[] with restricts=true means issuance is forbidden (issue ";"). wildOnly marks a set
+// that has issuewild but no issue.
 export function caaPolicy(answers) {
-  const props = answers.filter((r) => r.tag === 'issue' || r.tag === 'issuewild');
-  return { restricts: props.length > 0, issuers: [...new Set(props.map((r) => String(r.value).split(';')[0].trim()).filter(Boolean))] };
+  const issue = answers.filter((r) => r.tag === 'issue');
+  const issuers = [...new Set(issue.map((r) => String(r.value).split(';')[0].trim()).filter(Boolean))];
+  return { restricts: issue.length > 0, issuers, wildOnly: !issue.length && answers.some((r) => r.tag === 'issuewild') };
 }
 
 export async function scanDns(domain) {
@@ -49,12 +52,14 @@ export async function scanDns(domain) {
 
   if (!caa) out.push(unknown('dns.caa', 'Certificate issuance locked (CAA)'));
   else {
-    const { restricts, issuers } = caaPolicy(caa.answers);
+    const { restricts, issuers, wildOnly } = caaPolicy(caa.answers);
     const where = caa.at && caa.at !== domain ? ` (inherited from ${caa.at})` : '';
     out.push(caa.answers.length && restricts
       ? finding('dns.caa', 'Certificate issuance locked (CAA)', 'pass', issuers.length
         ? `Only these authorities may issue certificates${where}: ${issuers.join(', ')}.`
         : `No certificate authority may issue certificates${where}.`, null, 1)
+      : wildOnly
+      ? finding('dns.caa', 'Certificate issuance locked (CAA)', 'warn', `CAA${where} limits only wildcard certificates (issuewild), so any public certificate authority may still issue ordinary ones.`, 'Add CAA issue records naming only the certificate authorities you use.', 1)
       : caa.answers.length
       ? finding('dns.caa', 'Certificate issuance locked (CAA)', 'warn', `A CAA record exists${where} but names no issuer, so any public certificate authority may still issue.`, 'Add CAA issue records naming only the certificate authorities you use.', 1)
       : finding('dns.caa', 'Certificate issuance locked (CAA)', 'warn', 'No CAA record: any public certificate authority may issue certificates for this domain.', 'Add a CAA record naming only the certificate authorities you use.', 1));
