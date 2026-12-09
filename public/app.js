@@ -110,8 +110,10 @@
   $('seal-btn').addEventListener('click', async () => {
     if (!last) return;
     const q = new URLSearchParams({ domain: last.domain }); if (last.name) q.set('name', last.name);
-    const res = await fetch(`/api/seal?${q}`); const data = await res.json();
-    if (!res.ok) { setStatus('status', data.error, true); return; }
+    // Same failure handling as the scan form: a network error or a non-JSON platform error page shows a message.
+    let res, data;
+    try { res = await fetch(`/api/seal?${q}`); data = await res.json().catch(() => ({})); } catch (err) { setStatus('status', err.message, true); return; }
+    if (!res.ok || !data.badgeUrl) { setStatus('status', data.error || 'The scan failed.', true); return; }
     $('seal-img').src = data.badgeUrl; $('seal-verify').href = data.verifyUrl;
     $('seal-embed').value = `<a href="${data.verifyUrl}"><img src="${data.badgeUrl}" alt="{GNOSIS} Readiness Seal: ${last.domain}" width="300" height="64"></a>`;
     $('seal-out').hidden = false;
