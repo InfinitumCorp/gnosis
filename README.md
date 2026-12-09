@@ -30,6 +30,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   `X-Frame-Options: DENY|SAMEORIGIN` or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
   CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only).
   `security.txt` counts only with a `Contact:` line; an HTML page at that path (soft 404) does not.
+  When the home page redirects to another site, an info finding names it (the headers are that site's).
 - Mail: when `_mta-sts` is published and the domain has MX hosts, the policy at
   `https://mta-sts.<domain>/.well-known/mta-sts.txt` is fetched the way a sending server does (valid
   certificate, no redirects, HTTP 200). Only `mode: enforce` covering every MX passes; `testing`, `none`, or an

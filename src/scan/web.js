@@ -95,6 +95,7 @@ async function get(url, { redirect = 'manual' } = {}) {
     const r = await request(u.href);
     const loc = r.headers.get('location');
     if (r.status >= 300 && r.status < 400 && loc) { r.body?.cancel().catch(() => {}); u = new URL(loc, u); continue; }
+    r.finalUrl = u.href; // a constructed Response has no url of its own
     return r;
   }
   throw new Error('too many redirects');
@@ -261,6 +262,13 @@ export async function scanWeb(domain) {
       r.body?.cancel().catch(() => {}); // only the headers are needed
       const h = r.headers;
       facts.status = r.status;
+      // Redirected to another site (a parent brand, a hosting page): the headers judged below are that site's.
+      const finalHost = r.finalUrl ? new URL(r.finalUrl).hostname.toLowerCase() : host;
+      const base = domain.toLowerCase();
+      if (finalHost !== base && !finalHost.endsWith(`.${base}`)) {
+        facts.finalHost = finalHost;
+        out.push(finding('web.final', 'Home page location', 'info', `The home page redirects to ${finalHost}, so the header checks below describe that site.`, null, 0));
+      }
       facts.server = h.get('server') || null;
       facts.poweredBy = h.get('x-powered-by') || null;
       for (const [name, label, risk, fix, w] of HEADER_CHECKS) {
