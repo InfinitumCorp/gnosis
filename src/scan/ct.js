@@ -16,7 +16,8 @@ export function summarizeCt(entries, domain, now = Date.now()) {
   }
   const all = [...names.keys()].filter((n) => n !== domain).sort();
   const live = all.filter((n) => names.get(n) > now);
-  const risky = all.filter((n) => RISKY.test(n.slice(0, -domain.length)));
+  // Shortest names first: the report shows a handful, and admin.example.com says more than a 32-hex host.
+  const risky = all.filter((n) => RISKY.test(n.slice(0, -domain.length))).sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
   const wildcard = entries.some((e) => String(e.name_value || '').includes(`*.${domain}`));
   return { total: all.length, live: live.length, risky, wildcard, sample: all.slice(0, 40) };
 }
