@@ -30,6 +30,10 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   `X-Frame-Options: DENY|SAMEORIGIN` or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
   CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only).
   `security.txt` counts only with a `Contact:` line; an HTML page at that path (soft 404) does not.
+- Mail: when `_mta-sts` is published and the domain has MX hosts, the policy at
+  `https://mta-sts.<domain>/.well-known/mta-sts.txt` is fetched the way a sending server does (valid
+  certificate, no redirects, HTTP 200). Only `mode: enforce` covering every MX passes; `testing`, `none`, or an
+  unreadable policy is a warning. A DMARC record without a valid `p=` is a fail.
 - AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
 - Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage"). AI summary: the configured LLM providers (below).
