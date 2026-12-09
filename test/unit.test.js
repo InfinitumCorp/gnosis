@@ -449,6 +449,8 @@ test('scanEmail DMARC: missing/invalid p= is a fail, invalid inherited sp= falls
     'nop.test': ['v=spf1 -all'], '_dmarc.nop.test': ['v=DMARC1; rua=mailto:d@nop.test'],
     'badp.test': ['v=spf1 -all'], '_dmarc.badp.test': ['v=DMARC1; p=rejected; rua=mailto:d@badp.test'],
     'sub.badsp.test': ['v=spf1 -all'], '_dmarc.badsp.test': ['v=DMARC1; p=reject; sp=bogus; rua=mailto:d@badsp.test'],
+    'bare.test': ['v=spf1 -all'], '_dmarc.bare.test': ['v=DMARC1; p=reject; rua=d@bare.test'],
+    'two.test': ['v=spf1 -all'], '_dmarc.two.test': ['v=DMARC1; p=reject; rua=mailto:a@two.test,mailto:b@x.test!10m'],
   };
   const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
   process.env.GNOSIS_OFFLINE = '0';
@@ -466,6 +468,10 @@ test('scanEmail DMARC: missing/invalid p= is a fail, invalid inherited sp= falls
     assert.equal(b.status, 'fail'); assert.match(b.detail, /invalid p=rejected/);
     const c = await dmarc('sub.badsp.test');
     assert.equal(c.status, 'pass'); assert.match(c.detail, /p=reject\) \(inherited from badsp\.test\)/);
+    const rua = async (d) => (await scanEmail(d)).findings.find((f) => f.id === 'mail.dmarc.rua');
+    assert.equal((await rua('bare.test'))?.status, 'warn'); // bare address: no reports
+    assert.equal(await rua('two.test'), undefined); // valid URI list: no finding
+    assert.equal(await rua('sub.badsp.test'), undefined);
   } finally {
     globalThis.fetch = realFetch;
     if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;

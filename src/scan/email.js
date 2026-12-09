@@ -245,6 +245,8 @@ export async function scanEmail(domain) {
     else if (p !== 'none') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `The DMARC record${from} has ${t.p === undefined ? 'no p= tag' : `an invalid p=${String(t.p).slice(0, 20)}`}, so receivers ignore it or treat it as monitor-only: forged mail is still delivered.`, 'Set p=quarantine or p=reject (p= must come right after v=DMARC1).', 3));
     else out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `DMARC is monitor-only (${tag}=none)${from}: forged mail is still delivered.`, 'Review aggregate reports, then enforce with p=quarantine and p=reject.', 3));
     if (!t.rua) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', 'No rua address: you never see who is sending as you.', 'Add rua=mailto:dmarc@your-domain.', 1));
+    // rua is a list of URIs (RFC 7489 6.4): a bare address (rua=dmarc@example.com) is ignored by receivers.
+    else if (!t.rua.split(',').some((u) => /^\s*(mailto|https):\S/i.test(u))) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', `The rua value "${t.rua.slice(0, 60)}" is not a mailto: address, so receivers send no reports.`, 'Write it as rua=mailto:dmarc@your-domain.', 1));
   }
 
   if (sendsMail && mtaSts !== undefined && tlsRpt !== undefined) {
