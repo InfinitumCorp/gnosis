@@ -14,6 +14,12 @@ export function parseDmarc(record) {
   return tags;
 }
 
+// DMARC pct: an integer 0-100; absent or malformed means 100 (RFC 7489 6.3).
+export function dmarcPct(v) {
+  const n = Number(v);
+  return v !== undefined && v !== '' && Number.isInteger(n) && n >= 0 && n <= 100 ? n : 100;
+}
+
 export function spfVerdict(spf) {
   if (!spf) return 'missing';
   const all = spf.trim().split(/\s+/).find((t) => /^[+\-~?]?all$/i.test(t));
@@ -45,7 +51,8 @@ export async function scanEmail(domain) {
 
   const spfRecords = rootTxt ? rootTxt.filter((r) => /^v=spf1\b/i.test(r)) : null;
   const spf = spfRecords?.[0] || null;
-  const dmarcRec = dmarcTxt ? dmarcTxt.find((r) => /^v=DMARC1\b/i.test(r)) || null : undefined;
+  const dmarcAll = dmarcTxt ? dmarcTxt.filter((r) => /^v=DMARC1\b/i.test(r)) : null;
+  const dmarcRec = dmarcAll ? dmarcAll[0] || null : undefined;
   const mtaSts = stsTxt ? stsTxt.find((r) => /^v=STSv1\b/i.test(r)) || null : undefined;
   const tlsRpt = rptTxt ? rptTxt.find((r) => /^v=TLSRPTv1\b/i.test(r)) || null : undefined;
 
@@ -68,12 +75,15 @@ export async function scanEmail(domain) {
 
   if (dmarcRec === undefined) {
     out.push(unknown('mail.dmarc', 'Spoofing enforcement (DMARC)'));
+  } else if (dmarcAll.length > 1) {
+    // RFC 7489 6.6.3: more than one DMARC record means receivers apply no DMARC policy at all.
+    out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', 'More than one DMARC record: receivers ignore all of them, so forged mail is delivered.', 'Keep a single v=DMARC1 record at _dmarc.', 3));
   } else if (!dmarcRec) {
     out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', 'No DMARC record: forged mail from this domain lands in inboxes, which is how most invoice and CEO fraud starts.', 'Publish _dmarc with p=none and a rua address, review reports, then move to p=quarantine and p=reject.', 3));
   } else {
     const t = parseDmarc(dmarcRec);
     const p = (t.p || '').toLowerCase();
-    const pct = t.pct ? Number(t.pct) : 100;
+    const pct = dmarcPct(t.pct);
     if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', 'DMARC rejects forged mail (p=reject).', null, 3));
     else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (p=quarantine${pct < 100 ? `, only ${pct}%` : ''}).`, 'Move to p=reject once reports are clean.', 3));
     else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC p=reject applies to only ${pct}% of mail.`, 'Raise pct to 100.', 3));

@@ -51,3 +51,12 @@ test('CT summary ignores look-alike domains that merely end with the same letter
   assert.deepEqual(s.sample, ['www.acme.com']);
   assert.deepEqual(s.risky, []);
 });
+
+test('DMARC pct: absent or malformed means 100', async () => {
+  const { dmarcPct } = await import('../src/scan/email.js');
+  assert.equal(dmarcPct(undefined), 100);
+  assert.equal(dmarcPct('abc'), 100);
+  assert.equal(dmarcPct('150'), 100);
+  assert.equal(dmarcPct('25'), 25);
+  assert.equal(dmarcPct('0'), 0);
+});
