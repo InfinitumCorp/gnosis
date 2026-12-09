@@ -10,6 +10,7 @@ export function summarizeCt(entries, domain, now = Date.now()) {
     for (const raw of String(e.name_value || '').split('\n')) {
       const n = raw.trim().toLowerCase().replace(/^\*\./, '');
       if (n !== domain && !n.endsWith(`.${domain}`)) continue; // not look-alikes such as notexample.com
+      if (!/^[a-z0-9_.-]+$/.test(n)) continue; // e-mail SANs (S/MIME certs: user@mail.example.com) and junk are not hosts
       const exp = Date.parse(e.not_after || '') || 0;
       if (!names.has(n) || names.get(n) < exp) names.set(n, exp);
     }

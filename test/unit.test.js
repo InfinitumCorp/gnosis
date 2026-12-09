@@ -477,3 +477,13 @@ test('referrerPolicyLeaks: last recognised token wins; unsafe-url and no-referre
   assert.equal(referrerPolicyLeaks('origin, made-up-value'), null);
   assert.equal(referrerPolicyLeaks(''), null);
 });
+
+test('summarizeCt ignores e-mail SANs from S/MIME certificates', () => {
+  const s = summarizeCt([
+    { name_value: 'dev@mail.example.com\nmail.example.com', not_after: '2999-01-01T00:00:00' },
+    { name_value: 'admin@example.com', not_after: '2999-01-01T00:00:00' },
+  ], 'example.com');
+  assert.equal(s.total, 1);
+  assert.deepEqual(s.sample, ['mail.example.com']);
+  assert.deepEqual(s.risky, []);
+});
