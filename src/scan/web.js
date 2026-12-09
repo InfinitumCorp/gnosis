@@ -85,6 +85,9 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
 // as opposed to opaque edge identifiers such as "ECS (dcb/7F84)".
 export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || ''));
 
+// HSTS max-age in seconds (RFC 6797 6.1.1: the value may be quoted, the directive name is case-insensitive).
+export const hstsMaxAge = (v) => Number((String(v || '').match(/(?:^|;)\s*max-age\s*=\s*"?(\d+)"?/i) || [])[1] || 0);
+
 export const HEADER_CHECKS = [
   ['strict-transport-security', 'HSTS', 'Browsers can be tricked into plain HTTP on first visit.', 'Send Strict-Transport-Security: max-age=31536000; includeSubDomains.', 2],
   ['content-security-policy', 'Content-Security-Policy', 'No CSP: one injected script can read every page.', 'Add a Content-Security-Policy, starting in report-only mode.', 2],
@@ -138,7 +141,7 @@ export async function scanWeb(domain) {
       for (const [name, label, risk, fix, w] of HEADER_CHECKS) {
         const v = h.get(name);
         if (name === 'strict-transport-security' && v) {
-          const age = Number((v.match(/max-age=(\d+)/i) || [])[1] || 0);
+          const age = hstsMaxAge(v);
           out.push(age >= 15552000
             ? finding(`web.h.${name}`, label, 'pass', `Present (max-age ${Math.round(age / 86400)} days).`, null, w)
             : finding(`web.h.${name}`, label, 'warn', `Present but max-age is only ${Math.round(age / 86400)} days.`, 'Raise max-age to at least 180 days.', w));

@@ -80,3 +80,12 @@ test('readAll returns small bodies and refuses oversized ones', async () => {
   const stream = new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(64)); } }); // endless
   await assert.rejects(readAll(new Response(stream), 1000), TooLargeError);
 });
+
+test('hstsMaxAge accepts quoted values and spacing (RFC 6797)', async () => {
+  const { hstsMaxAge } = await import('../src/scan/web.js');
+  assert.equal(hstsMaxAge('max-age=31536000; includeSubDomains'), 31536000);
+  assert.equal(hstsMaxAge('max-age="31536000"'), 31536000);
+  assert.equal(hstsMaxAge('includeSubDomains; Max-Age = 600'), 600);
+  assert.equal(hstsMaxAge('preload'), 0);
+  assert.equal(hstsMaxAge(null), 0);
+});
