@@ -15,6 +15,15 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
 
+## Data sources (what a scan contacts)
+- DNS: Cloudflare and Google DNS-over-HTTPS, then the system resolver. Subdomains inherit CAA, NS and
+  DMARC from their parent zone when they publish none of their own.
+- The scanned site itself: TLS on 443, `http://` (redirect check), the home page headers and
+  `/.well-known/security.txt`. Every hop is checked against private address space (SSRF guard).
+- Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
+- Narrative: the GDELT news index. AI summary: the configured LLM providers (below).
+- `GNOSIS_OFFLINE=1` skips CT, GDELT and AI and uses only the system resolver for DNS.
+
 
 ## Google free AI (Gemini free tier)
 When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-language `aiSummary` written by Google's Gemini API free tier (key from the AI Studio project on theinfinitumcorp@gmail.com; see `.env.example`). Models are chosen automatically ("auto/best"): the model list is fetched and cached ~6 h, ranked by tier, and on 429/403/404/5xx/timeout the next model is tried. With no key, on any failure, or when the summary takes longer than `GNOSIS_AI_SUMMARY_MS` (default 30 s), the scan is returned unchanged.
