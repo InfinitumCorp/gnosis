@@ -28,6 +28,7 @@ export function gdelt(url, timeoutMs = 15000) {
   return p;
 }
 const NEWS_CACHE_MS = 6 * 3600 * 1000;
+const PARTIAL_CACHE_MS = 10 * 60 * 1000;
 const newsCache = new Map();
 
 export const RISK_TERMS = [
@@ -81,7 +82,7 @@ export async function scanNarrative(domain, name) {
   const key = org.toLowerCase();
   const cached = newsCache.get(key);
   let vol, tone, arts;
-  if (cached && Date.now() - cached.at < NEWS_CACHE_MS) {
+  if (cached && Date.now() - cached.at < (cached.partial ? PARTIAL_CACHE_MS : NEWS_CACHE_MS)) {
     ({ vol, tone, arts } = cached);
   } else {
     // Sequential through the shared queue; settle each so one failure does not lose the others.
@@ -89,7 +90,11 @@ export async function scanNarrative(domain, name) {
     arts = await settle(withTimeout(gdelt(`${base}&mode=artlist&maxrecords=75&sort=datedesc`), 40000, 'news articles'));
     vol = await settle(withTimeout(gdelt(`${base}&mode=timelinevolraw`), 40000, 'news volume'));
     tone = await settle(withTimeout(gdelt(`${base}&mode=timelinetone`), 40000, 'news tone'));
-    if ([vol, tone, arts].some((x) => x.status === 'fulfilled')) newsCache.set(key, { at: Date.now(), vol, tone, arts });
+    if ([vol, tone, arts].some((x) => x.status === 'fulfilled')) {
+      // A result with a failed part is kept briefly only, so one timeout does not hide data for six hours.
+      if (newsCache.size >= 1000) newsCache.delete(newsCache.keys().next().value);
+      newsCache.set(key, { at: Date.now(), vol, tone, arts, partial: [vol, tone, arts].some((x) => x.status === 'rejected') });
+    }
   }
 
   if (vol.status === 'rejected' && tone.status === 'rejected' && arts.status === 'rejected') {
