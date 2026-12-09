@@ -89,3 +89,14 @@ test('hstsMaxAge accepts quoted values and spacing (RFC 6797)', async () => {
   assert.equal(hstsMaxAge('preload'), 0);
   assert.equal(hstsMaxAge(null), 0);
 });
+
+test('securityTxtStatus needs Contact and flags a past Expires (RFC 9116)', async () => {
+  const { securityTxtStatus } = await import('../src/scan/web.js');
+  const now = Date.parse('2026-12-10T00:00:00Z');
+  assert.equal(securityTxtStatus('Contact: mailto:s@x.com\nExpires: 2027-06-01T00:00:00.000Z\n', now), 'ok');
+  assert.equal(securityTxtStatus('Contact: mailto:s@x.com\r\nExpires: 2025-01-01T00:00:00Z\r\n', now), 'expired');
+  assert.equal(securityTxtStatus('contact: https://x.com/sec\n', now), 'ok', 'no Expires is not held against it');
+  assert.equal(securityTxtStatus('Contact: x\nExpires: soon\n', now), 'ok', 'unparseable Expires ignored');
+  assert.equal(securityTxtStatus('<html>hello</html>', now), 'missing');
+  assert.equal(securityTxtStatus(null, now), 'missing');
+});

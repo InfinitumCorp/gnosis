@@ -88,6 +88,16 @@ export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || ''));
 // HSTS max-age in seconds (RFC 6797 6.1.1: the value may be quoted, the directive name is case-insensitive).
 export const hstsMaxAge = (v) => Number((String(v || '').match(/(?:^|;)\s*max-age\s*=\s*"?(\d+)"?/i) || [])[1] || 0);
 
+// security.txt (RFC 9116): 'ok' with a Contact line, 'expired' when its Expires date has passed,
+// 'missing' otherwise. A missing or unreadable Expires is not held against the file.
+export function securityTxtStatus(body, now = Date.now()) {
+  const text = String(body || '');
+  if (!/^contact:/im.test(text)) return 'missing';
+  const m = text.match(/^expires:[ \t]*(\S+)/im);
+  const exp = m ? Date.parse(m[1]) : NaN;
+  return !Number.isNaN(exp) && exp < now ? 'expired' : 'ok';
+}
+
 export const HEADER_CHECKS = [
   ['strict-transport-security', 'HSTS', 'Browsers can be tricked into plain HTTP on first visit.', 'Send Strict-Transport-Security: max-age=31536000; includeSubDomains.', 2],
   ['content-security-policy', 'Content-Security-Policy', 'No CSP: one injected script can read every page.', 'Add a Content-Security-Policy, starting in report-only mode.', 2],
@@ -166,10 +176,16 @@ export async function scanWeb(domain) {
     try {
       const r = await get(`https://${domain}/.well-known/security.txt`, { redirect: 'follow' });
       const body = r.ok ? await readCapped(r, 32768) : (r.body?.cancel().catch(() => {}), '');
-      out.push(r.ok && /^contact:/im.test(body)
+      const st = r.ok ? securityTxtStatus(body) : 'missing';
+      out.push(st === 'ok'
         ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'pass', 'Researchers know where to report problems.', null, 1)
+        : st === 'expired'
+        ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'security.txt has expired, so researchers are told not to trust its contact details.', 'Update the Expires date (at most a year ahead) and review the contacts.', 1)
         : finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'No security.txt: people who find a hole in your systems have no safe way to tell you.', 'Publish /.well-known/security.txt with Contact and Expires.', 1));
-    } catch { /* ignore */ }
+    } catch (e) {
+      // Report it rather than silently dropping the check (timeouts here are usually transient).
+      out.push(finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'info', `security.txt could not be read right now (${e.name === 'TimeoutError' ? 'timed out' : e.message}).`, null, 0));
+    }
   }
 
   return { findings: out, facts };
