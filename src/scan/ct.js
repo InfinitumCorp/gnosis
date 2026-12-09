@@ -94,7 +94,10 @@ export async function scanCt(domain) {
       `${s.risky.length} hostname(s) look like staging, admin or internal tools: ${s.risky.slice(0, 6).join(', ')}${s.risky.length > 6 ? '…' : ''}.`,
       'Put these behind SSO or a VPN, or take them off the public internet.', 2));
   } else {
-    out.push(finding('ct.risky', 'Exposed staging and admin hosts', 'pass', 'No staging, admin or internal-looking hostnames in certificate logs.', null, 2));
+    out.push(complete
+      ? finding('ct.risky', 'Exposed staging and admin hosts', 'pass', 'No staging, admin or internal-looking hostnames in certificate logs.', null, 2)
+      // Only part of the log was read (quota or page limit): a clean sample is not a clean bill.
+      : finding('ct.risky', 'Exposed staging and admin hosts', 'info', 'No staging, admin or internal-looking hostnames in the part of the certificate logs that could be read.', null, 0));
   }
   return { findings: out, facts: s };
 }
