@@ -175,7 +175,7 @@ export async function handle(req, res) {
       const domain = normalizeDomain(url.searchParams.get('domain') || '');
       const name = (url.searchParams.get('name') || '').slice(0, 80);
       const hit = domain && cache.get(`${domain}|${name}`);
-      if (!hit) return send(res, 404, { error: 'Run a scan first; seals are issued only for a scan from the last 10 minutes.' });
+      if (!hit || Date.now() - hit.at >= CACHE_MS) return send(res, 404, { error: 'Run a scan first; seals are issued only for a scan from the last 10 minutes.' });
       const seal = issueSeal(hit.scan);
       const token = encodeSeal(seal);
       return send(res, 200, { seal, token, verifyUrl: `${CONFIG.publicOrigin}/verify.html#${token}`, badgeUrl: `${CONFIG.publicOrigin}/badge/${token}.svg` });
