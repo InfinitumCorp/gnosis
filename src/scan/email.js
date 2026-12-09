@@ -158,7 +158,7 @@ export async function scanEmail(domain) {
       broken: ['fail', `SPF redirects to ${r?.via}, which does not publish exactly one SPF record, so receivers treat SPF as a permanent error.`, 'Point redirect= at a domain with a single valid v=spf1 record.', 2],
       missing: dmarcRejectsAll
         ? ['warn', `No SPF record. DMARC ${dmarcTag}=reject${from} still stops forged mail at receivers that check it, but some filters rely on SPF alone.`, 'Publish v=spf1 with your real senders and -all (just v=spf1 -all if this domain sends no mail).', 2]
-        : ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing).', 2],
+        : ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing); just v=spf1 -all if this domain sends no mail.', 2],
       toomany: ['fail', `SPF needs more than 10 DNS lookups through its includes, so receivers treat it as a permanent error and it protects nothing.`, 'Remove unused include: entries or flatten the record to 10 lookups or fewer.', 2],
       open: ['fail', `SPF ends in +all${via}, which authorizes every server on the internet.`, 'Replace +all with -all.', 2],
       neutral: ['warn', `SPF exists but does not tell receivers to reject other senders${via}.`, 'End the record with -all or ~all.', 2],
