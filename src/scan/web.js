@@ -260,6 +260,8 @@ export async function scanWeb(domain) {
     try {
       const r = await get(`https://${host}/`, { redirect: 'follow' });
       r.body?.cancel().catch(() => {}); // only the headers are needed
+      // A bot-protection, rate-limit or error page is not the site: its missing headers would be false fails.
+      if (r.status === 403 || r.status === 429 || r.status >= 500) throw new Error(`HTTP ${r.status}`);
       const h = r.headers;
       facts.status = r.status;
       // Redirected to another site (a parent brand, a hosting page): the headers judged below are that site's.
