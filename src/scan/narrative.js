@@ -7,14 +7,15 @@ const GDELT = 'https://api.gdeltproject.org/api/v2/doc/doc';
 
 // GDELT asks for at most one request every 5 seconds per client. Every call in this process goes
 // through one queue, 429s retry once, and results are cached per organization for six hours.
-const GAP_MS = Number(process.env.GNOSIS_GDELT_GAP_MS || 5500);
+// Read per call so tests (and a running process's env changes) take effect.
+const gapMs = () => { const v = process.env.GNOSIS_GDELT_GAP_MS, n = Number(v); return v !== undefined && v !== '' && Number.isFinite(n) && n >= 0 ? n : 5500; };
 let queue = Promise.resolve();
 let lastCall = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export function gdelt(url, timeoutMs = 15000) {
   const run = async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const wait = lastCall + GAP_MS - Date.now();
+      const wait = lastCall + gapMs() - Date.now();
       if (wait > 0) await sleep(wait);
       lastCall = Date.now();
       try { return await fetchJson(url, timeoutMs); } catch (e) {
@@ -74,7 +75,7 @@ const series = (j) => (j?.timeline?.[0]?.data || []).map((d) => ({ date: d.date,
 
 export async function scanNarrative(domain, name) {
   // Quotes would break the exact-phrase query; a name that is only quotes/spaces falls back to the domain.
-  const org = String(name || '').replace(/["201c201d]/g, '').replace(/\s+/g, ' ').trim() || orgNameFromDomain(domain);
+  const org = String(name || '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim() || orgNameFromDomain(domain);
   const q = `"${org}"`;
   const base = `${GDELT}?query=${encodeURIComponent(q)}&format=json&timespan=30d`;
   const out = [];

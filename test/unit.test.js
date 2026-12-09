@@ -138,3 +138,19 @@ test('certFacts never throws on hostile certificate fields', async () => {
   assert.equal(ok.issuer, 'CA');
   assert.equal(certFacts({}, undefined).validTo, null);
 });
+
+test('narrative query strips quotes and falls back to the domain name', async () => {
+  const { scanNarrative } = await import('../src/scan/narrative.js');
+  const urls = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (u) => { urls.push(String(u)); return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({}), text: async () => '{}' }; };
+  const gap = process.env.GNOSIS_GDELT_GAP_MS;
+  process.env.GNOSIS_GDELT_GAP_MS = '0';
+  try {
+    const r = await scanNarrative('quoteco-test.com', ' “" " ');
+    assert.equal(r.facts.query, 'quoteco test');
+  } finally {
+    globalThis.fetch = orig;
+    if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
+  }
+});
