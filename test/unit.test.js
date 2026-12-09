@@ -127,6 +127,31 @@ test('rate limit allows N per hour per IP', () => {
   assert.equal(allow('203.0.113.9', 3, t + 3600001), true);
 });
 
+test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async () => {
+  const { httpUpgrade, revealsVersion } = await import('../src/scan/web.js');
+  const res = (status, location) => ({ status, headers: new Headers(location ? { location } : {}), body: null });
+  const site = (map) => async (u) => map[u] || res(404);
+  const checked = [];
+  const checkHost = async (h) => { checked.push(h); if (h === 'evil.internal') throw new Error('private'); };
+  // apex -> www over http -> https
+  assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({
+    'http://a.com/': res(301, 'http://www.a.com/'), 'http://www.a.com/': res(301, 'https://www.a.com/') }) }), { upgraded: true, status: 301 });
+  assert.deepEqual(checked, ['www.a.com']);
+  // relative and upper-case scheme
+  assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(308, 'HTTPS://a.com/') }) }), { upgraded: true, status: 308 });
+  assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(302, '/login') }) }), { upgraded: false, status: 302 });
+  assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(200) }) }), { upgraded: false, status: 200 });
+  // redirect loop is bounded; private next hop rejects
+  assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://a.com/') }) }), { upgraded: false, status: 301 });
+  await assert.rejects(httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://evil.internal/') }) }));
+
+  assert.equal(revealsVersion('nginx/1.18.0'), true);
+  assert.equal(revealsVersion('Microsoft-IIS/10.0'), true);
+  assert.equal(revealsVersion('ECS (dcb/7F84)'), false);
+  assert.equal(revealsVersion('cloudflare'), false);
+  assert.equal(revealsVersion(null), false);
+});
+
 test('certFacts never throws on hostile certificate fields', async () => {
   const { certFacts } = await import('../src/scan/web.js');
   const sock = { authorized: true, authorizationError: null, getProtocol: () => 'TLSv1.3' };

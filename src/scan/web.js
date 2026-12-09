@@ -60,6 +60,31 @@ export async function readCapped(r, max) {
   return Buffer.concat(chunks).subarray(0, max).toString('utf8');
 }
 
+// Does a plain-HTTP request end up on HTTPS? Follows up to `hops` plain-HTTP redirects (e.g.
+// http://a.com -> http://www.a.com -> https://www.a.com), checking each new host is public.
+// Returns { upgraded, status } where status is the first response's status.
+export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost = assertPublicHost, hops = 4 } = {}) {
+  let u = new URL(`http://${domain}/`), first = null;
+  for (let i = 0; i < hops; i++) {
+    const r = await fetchHop(u.href);
+    r.body?.cancel?.().catch(() => {});
+    first ??= r.status;
+    const loc = r.headers.get('location') || '';
+    if (!(r.status >= 300 && r.status < 400 && loc)) return { upgraded: false, status: first };
+    let next;
+    try { next = new URL(loc, u); } catch { return { upgraded: false, status: first }; }
+    if (next.protocol === 'https:') return { upgraded: true, status: first };
+    if (next.protocol !== 'http:') return { upgraded: false, status: first };
+    if (next.hostname !== u.hostname) await checkHost(next.hostname);
+    u = next;
+  }
+  return { upgraded: false, status: first };
+}
+
+// A Server / X-Powered-By value that names a software version (nginx/1.18.0, Microsoft-IIS/10.0, PHP/8.1),
+// as opposed to opaque edge identifiers such as "ECS (dcb/7F84)".
+export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || ''));
+
 export const HEADER_CHECKS = [
   ['strict-transport-security', 'HSTS', 'Browsers can be tricked into plain HTTP on first visit.', 'Send Strict-Transport-Security: max-age=31536000; includeSubDomains.', 2],
   ['content-security-policy', 'Content-Security-Policy', 'No CSP: one injected script can read every page.', 'Add a Content-Security-Policy, starting in report-only mode.', 2],
@@ -95,10 +120,8 @@ export async function scanWeb(domain) {
 
   // HTTP -> HTTPS
   try {
-    const r = await get(`http://${domain}/`);
-    r.body?.cancel().catch(() => {});
-    const loc = r.headers.get('location') || '';
-    out.push(r.status >= 300 && r.status < 400 && loc.startsWith('https://')
+    const r = await httpUpgrade(domain);
+    out.push(r.upgraded
       ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', `Plain HTTP redirects (${r.status}) to HTTPS.`, null, 1)
       : finding('web.redirect', 'HTTP upgrades to HTTPS', 'warn', `Plain HTTP answered ${r.status} without redirecting to HTTPS.`, 'Redirect every http:// request to https://.', 1));
   } catch { out.push(finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', 'Port 80 did not answer (fine if HSTS preload covers you).', null, 0)); }
@@ -130,7 +153,7 @@ export async function scanWeb(domain) {
       const frame = h.get('x-frame-options') || /frame-ancestors/i.test(h.get('content-security-policy') || '');
       out.push(frame ? finding('web.h.frame', 'Clickjacking protection', 'pass', 'Framing is restricted.', null, 1)
         : finding('web.h.frame', 'Clickjacking protection', 'warn', 'Any site can frame these pages and trick clicks.', "Send X-Frame-Options: DENY or CSP frame-ancestors 'self'.", 1));
-      if (facts.poweredBy || /\d/.test(facts.server || '')) {
+      if (facts.poweredBy || revealsVersion(facts.server)) {
         out.push(finding('web.banner', 'Software version disclosure', 'warn', `Headers reveal ${[facts.server, facts.poweredBy].filter(Boolean).join(' / ')}, which tells attackers what to target.`, 'Remove version numbers from Server and X-Powered-By.', 0.5));
       }
     } catch (e) {
