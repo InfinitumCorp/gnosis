@@ -150,6 +150,15 @@ export const hstsMaxAge = (v) => Number((String(v || '').match(/(?:^|;)\s*max-ag
 export const cspRestrictsScripts = (v) => String(v || '').split(',').some((policy) =>
   policy.split(';').some((d) => /^\s*(default-src|script-src)(\s|$)/i.test(d)));
 
+// Referrer-Policy that still sends full URLs cross-origin. Browsers use the last token they recognise
+// (W3C Referrer Policy 11.1), so 'no-referrer, unsafe-url' leaks. An unrecognised value is not a leak claim.
+const REFERRER_TOKENS = ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
+export function referrerPolicyLeaks(v) {
+  const known = String(v || '').split(',').map((t) => t.trim().toLowerCase()).filter((t) => REFERRER_TOKENS.includes(t));
+  const last = known[known.length - 1];
+  return last === 'unsafe-url' || last === 'no-referrer-when-downgrade' ? last : null;
+}
+
 // Clickjacking protection: X-Frame-Options DENY or SAMEORIGIN (browsers ignore ALLOW-FROM and anything
 // else), or a CSP frame-ancestors directive that is not a bare wildcard.
 // When CSP has frame-ancestors, browsers use it and ignore X-Frame-Options.
@@ -176,7 +185,7 @@ export const HEADER_CHECKS = [
   ['strict-transport-security', 'HSTS', 'Browsers can be tricked into plain HTTP on first visit.', 'Send Strict-Transport-Security: max-age=31536000; includeSubDomains.', 2],
   ['content-security-policy', 'Content-Security-Policy', 'No CSP: one injected script can read every page.', 'Add a Content-Security-Policy, starting in report-only mode.', 2],
   ['x-content-type-options', 'X-Content-Type-Options', 'Browsers may guess file types and run uploads as scripts.', 'Send X-Content-Type-Options: nosniff.', 1],
-  ['referrer-policy', 'Referrer-Policy', 'Full page URLs leak to every third-party site you link to.', 'Send Referrer-Policy: strict-origin-when-cross-origin.', 1],
+  ['referrer-policy', 'Referrer-Policy', 'No Referrer-Policy: current browsers send only your origin by default, but older ones send full page URLs to every site you link to.', 'Send Referrer-Policy: strict-origin-when-cross-origin.', 1],
   ['permissions-policy', 'Permissions-Policy', 'Embedded content may ask for camera, microphone or location.', 'Send a Permissions-Policy that disables features you do not use.', 0.5],
 ];
 
@@ -258,6 +267,10 @@ export async function scanWeb(domain) {
         }
         if (name === 'x-content-type-options' && v && !/(^|,)\s*nosniff\s*(,|$)/i.test(v)) {
           out.push(finding(`web.h.${name}`, label, 'warn', `X-Content-Type-Options is "${v.slice(0, 40)}", which browsers ignore; only "nosniff" is recognised.`, fix, w));
+          continue;
+        }
+        if (name === 'referrer-policy' && v && referrerPolicyLeaks(v)) {
+          out.push(finding(`web.h.${name}`, label, 'warn', `Referrer-Policy is ${referrerPolicyLeaks(v)}, which still sends full page URLs to other HTTPS sites.`, fix, w));
           continue;
         }
         out.push(v ? finding(`web.h.${name}`, label, 'pass', 'Present.', null, w) : finding(`web.h.${name}`, label, w >= 2 ? 'fail' : 'warn', risk, fix, w));

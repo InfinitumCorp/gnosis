@@ -466,3 +466,14 @@ test('scanEmail DMARC: missing/invalid p= is a fail, invalid inherited sp= falls
     if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
   }
 });
+
+test('referrerPolicyLeaks: last recognised token wins; unsafe-url and no-referrer-when-downgrade leak', async () => {
+  const { referrerPolicyLeaks } = await import('../src/scan/web.js');
+  assert.equal(referrerPolicyLeaks('strict-origin-when-cross-origin'), null);
+  assert.equal(referrerPolicyLeaks('unsafe-url'), 'unsafe-url');
+  assert.equal(referrerPolicyLeaks('No-Referrer-When-Downgrade'), 'no-referrer-when-downgrade');
+  assert.equal(referrerPolicyLeaks('no-referrer, unsafe-url'), 'unsafe-url');
+  assert.equal(referrerPolicyLeaks('unsafe-url, strict-origin'), null);
+  assert.equal(referrerPolicyLeaks('origin, made-up-value'), null);
+  assert.equal(referrerPolicyLeaks(''), null);
+});
