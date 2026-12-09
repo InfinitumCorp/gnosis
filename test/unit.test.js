@@ -117,6 +117,11 @@ test('Readiness Seal verifies and detects tampering', () => {
   const resigned = structuredClone(forged); resigned.digest = 'x';
   assert.equal(verifySeal(resigned).valid, false);
   assert.equal(verifySeal(null).valid, false);
+  assert.equal(verifySeal(null).reason, 'The seal could not be read.');
+  // A link cut short in an e-mail: unreadable, not 'signed by an unknown key' (which reads as forgery).
+  const token = encodeSeal(seal);
+  assert.equal(verifySeal(decodeSeal(token.slice(0, Math.floor(token.length / 2)))).reason, 'The seal could not be read.');
+  assert.equal(verifySeal({ ...seal, kid: 'deadbeefdeadbeef' }).reason, 'Signed by an unknown key.');
   assert.equal(canonical({ b: 1, a: [2, { d: 1, c: 2 }] }), '{"a":[2,{"c":2,"d":1}],"b":1}');
 });
 
