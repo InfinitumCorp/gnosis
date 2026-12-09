@@ -99,6 +99,9 @@ test('securityTxtStatus needs Contact and flags a past Expires (RFC 9116)', asyn
   assert.equal(securityTxtStatus('Contact: x\nExpires: soon\n', now), 'ok', 'unparseable Expires ignored');
   assert.equal(securityTxtStatus('<html>hello</html>', now), 'missing');
   assert.equal(securityTxtStatus(null, now), 'missing');
+  const soft404 = '<!doctype html>\n<html><body>\nContact: our sales team\n</body></html>';
+  assert.equal(securityTxtStatus(soft404, now, 'text/html; charset=utf-8'), 'missing', 'HTML page with a Contact line is not a security.txt');
+  assert.equal(securityTxtStatus('Contact: mailto:s@x.com\n', now, 'text/html'), 'ok', 'plain file mislabeled as HTML still counts');
 });
 
 test('a hung scan section is cut off and reported, not left holding the request', async () => {

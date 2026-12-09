@@ -105,9 +105,11 @@ export function framingRestricted(xfo, csp) {
 }
 
 // security.txt (RFC 9116): 'ok' with a Contact line, 'expired' when its Expires date has passed,
-// 'missing' otherwise. A missing or unreadable Expires is not held against the file.
-export function securityTxtStatus(body, now = Date.now()) {
+// 'missing' otherwise. A missing or unreadable Expires is not held against the file. An HTML page
+// (a site answering every path with its home page or a soft 404) is not a security.txt (RFC 9116 3: text/plain).
+export function securityTxtStatus(body, now = Date.now(), contentType = '') {
   const text = String(body || '');
+  if (/html/i.test(String(contentType || '')) && /^\s*</.test(text)) return 'missing';
   if (!/^contact:/im.test(text)) return 'missing';
   const m = text.match(/^expires:[ \t]*(\S+)/im);
   const exp = m ? Date.parse(m[1]) : NaN;
@@ -207,7 +209,7 @@ export async function scanWeb(domain) {
     try {
       const r = await get(`https://${domain}/.well-known/security.txt`, { redirect: 'follow' });
       const body = r.ok ? await readCapped(r, 32768) : (r.body?.cancel().catch(() => {}), '');
-      const st = r.ok ? securityTxtStatus(body) : 'missing';
+      const st = r.ok ? securityTxtStatus(body, Date.now(), r.headers.get('content-type')) : 'missing';
       out.push(st === 'ok'
         ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'pass', 'Researchers know where to report problems.', null, 1)
         : st === 'expired'
