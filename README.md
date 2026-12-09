@@ -10,7 +10,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - `npm run scan -- example.com` - one scan from the command line (needs network). Input may be a URL or an
   internationalized name (`münchen.de` is scanned as `xn--mnchen-3ya.de`); bad input, or a name with no
   DNS records at all (typo, lapsed domain), is refused (HTTP 400; CLI exit code 2), as are IP addresses and
-  special-use names (`.local`, `.internal`, `.arpa`, `.onion`, `.alt`, ...). The API answers `GET` only
+  special-use names (`.local`, `.internal`, `.arpa`, `.onion`, `.alt`, ...). The server answers `GET` and `HEAD` only
   (`HEAD` is refused on `/api/scan` and `/api/seal` so it cannot start a scan).
 - `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
 - Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
