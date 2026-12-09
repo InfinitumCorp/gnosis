@@ -25,7 +25,8 @@ export async function runScan(input, { name, narrative = true, external = proces
   if (!domain) throw Object.assign(new Error('Enter a public domain name, like example.com.'), { status: 400 });
   const started = Date.now();
   // A typo or lapsed domain would otherwise spend a minute on CT logs and news and still get a grade.
-  if (!(await withTimeout(domainExists(domain), 10000, 'DNS').catch(() => true))) {
+  // Capped at 5 s (then the scan just runs) so 5 + 80 s sections + 30 s AI stays under the 120 s limit.
+  if (!(await withTimeout(domainExists(domain), 5000, 'DNS').catch(() => true))) {
     throw Object.assign(new Error(`${domain} has no DNS records. Check the spelling.`), { status: 400 });
   }
 
