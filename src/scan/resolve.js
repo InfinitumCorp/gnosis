@@ -45,7 +45,9 @@ async function viaDoh(name, type, timeoutMs) {
       const j = await r.json();
       if (j.Status !== 0 && j.Status !== 3) throw new Error(`DNS status ${j.Status}`); // SERVFAIL etc. = unknown
       const answers = (j.Answer || []).filter((a) => a.type === TYPES[type]).map((a) => parseAnswer(type, a.data));
-      return { answers, secure: Boolean(j.AD) };
+      // NXDOMAIN with no answer section: the name does not exist. A dangling CNAME also ends in NXDOMAIN
+      // (for its target) but carries the CNAME, so it still counts as existing.
+      return { answers, secure: Boolean(j.AD), nxdomain: j.Status === 3 && !(j.Answer || []).length };
     } catch (e) { lastErr = e; }
   }
   throw lastErr;
@@ -63,7 +65,7 @@ async function viaSystem(name, type) {
       default: throw new Error(`unsupported type ${type}`);
     }
   } catch (e) {
-    if (e.code === 'ENODATA' || e.code === 'ENOTFOUND') return { answers: [] }; // a real "no record"
+    if (e.code === 'ENODATA' || e.code === 'ENOTFOUND') return { answers: [], nxdomain: e.code === 'ENOTFOUND' }; // a real "no record"
     throw e;
   }
 }

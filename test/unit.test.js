@@ -336,6 +336,10 @@ test('domainExists: false only when every lookup answered empty', async () => {
   assert.equal(await domainExists('typo-xyz.com', async (n, t) => (t === 'A' ? null : { answers: [] })), true);
   assert.equal(await domainExists('docs.acme.com', async (n, t) => ({ answers: t === 'NS' && n === 'acme.com' ? ['ns1.acme.com'] : [] })), true);
   assert.equal(await domainExists('acme.com', async (n, t) => ({ answers: t === 'A' ? ['1.2.3.4'] : [] })), true);
+  // NXDOMAIN for the name itself wins over a parent zone's NS (typo'd subdomain, missing name under co.uk)
+  const nx = async (n, t) => (n === 'nosuch.co.uk' && t !== 'NS' ? { answers: [], nxdomain: true } : { answers: t === 'NS' && n === 'co.uk' ? ['ns.nic.uk'] : [] });
+  assert.equal(await domainExists('nosuch.co.uk', nx), false);
+  assert.equal(await domainExists('nosuch.co.uk', async (n, t) => (t === 'A' ? { answers: [], nxdomain: true } : t === 'AAAA' ? null : { answers: ['ns'] })), true, 'one failed lookup: not definitive');
 });
 
 test('scanDns: a failed A lookup beside an empty AAAA is unknown, not "no address"; DNSSEC read from AAAA too', async () => {

@@ -29,6 +29,9 @@ export async function findUp(domain, type, lookup = tryDns) {
 // A lookup that could not complete counts as "exists", so a flaky resolver never blocks a scan.
 export async function domainExists(domain, lookup = tryDns) {
   const [a, aaaa, ns] = await Promise.all([lookup(domain, 'A'), lookup(domain, 'AAAA'), findUp(domain, 'NS', lookup)]);
+  // NXDOMAIN on both address queries is definitive, even where a parent zone exists (a typo'd subdomain,
+  // or a missing name under a multi-label suffix such as co.uk, whose NS the climb below would find).
+  if (a?.nxdomain && aaaa?.nxdomain) return false;
   if (!a || !aaaa || !ns) return true;
   return a.answers.length > 0 || aaaa.answers.length > 0 || ns.answers.length > 0;
 }
