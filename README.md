@@ -24,7 +24,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   DMARC from their parent zone when they publish none of their own.
 - The scanned site itself: TLS on 443, `http://` (redirect check), the home page headers and
   `/.well-known/security.txt`. Every hop is checked against private address space (SSRF guard); the TLS
-  connection re-checks the address it dials. Headers count only when they protect: CSP needs
+  connection and every website request re-check the address they dial (DNS-rebinding guard). Headers count only when they protect: CSP needs
   `default-src` or `script-src`, `X-Content-Type-Options` must be `nosniff`, framing needs
   `X-Frame-Options: DENY|SAMEORIGIN` or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
   CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only).

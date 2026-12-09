@@ -1,7 +1,11 @@
 // The public website: TLS certificate, HTTPS redirect, security headers, security.txt.
 // Only the home page, its redirect and /.well-known/security.txt are requested: the same pages any visitor sees.
 import tls from 'node:tls';
-import { assertPublicHost, finding, publicLookup, UA, withTimeout } from './util.js';
+import http from 'node:http';
+import https from 'node:https';
+import { Readable } from 'node:stream';
+import net from 'node:net';
+import { assertPublicHost, finding, isPublicAddress, publicLookup, UA, withTimeout } from './util.js';
 
 // Facts from a peer certificate. Never throws: a hostile server controls these fields, and an exception
 // inside the TLS connect callback would escape every try/catch and crash the process.
@@ -40,16 +44,43 @@ function certInfoOnce(host, port, extra) {
   });
 }
 
+// One GET without following redirects, as a standard Response. Uses node:http(s) rather than fetch() so
+// the connection goes through publicLookup: a name that re-resolves to a private address after
+// assertPublicHost (DNS rebinding) is refused at connect time. The timer covers headers and body.
+export function request(url, { timeoutMs = 10000, lookup = publicLookup } = {}) {
+  const u = new URL(url);
+  const mod = u.protocol === 'https:' ? https : u.protocol === 'http:' ? http : null;
+  if (!mod) return Promise.reject(new Error('unsupported protocol'));
+  // An IP-literal URL never goes through `lookup`, so it is checked here.
+  const literal = u.hostname.replace(/^\[|\]$/g, '');
+  if (lookup === publicLookup && net.isIP(literal) && !isPublicAddress(literal)) return Promise.reject(Object.assign(new Error('resolves to a non-public address'), { code: 'ENOTPUBLIC' }));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => req.destroy(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), timeoutMs);
+    const req = mod.request(u, { method: 'GET', agent: false, lookup, headers: { 'user-agent': UA, accept: 'text/html,*/*' } }, (res) => {
+      res.on('close', () => clearTimeout(timer));
+      try {
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(res.headers)) {
+          for (const one of Array.isArray(v) ? v : [v]) { try { headers.append(k, String(one)); } catch { /* skip a header fetch would reject */ } }
+        }
+        const nullBody = [101, 204, 205, 304].includes(res.statusCode);
+        if (nullBody) res.resume();
+        resolve(new Response(nullBody ? null : Readable.toWeb(res), { status: res.statusCode, statusText: res.statusMessage || '', headers }));
+      } catch (e) { res.destroy(); reject(e); }
+    });
+    req.on('error', (e) => { clearTimeout(timer); reject(e); });
+    req.end();
+  });
+}
+
 async function get(url, { redirect = 'manual' } = {}) {
-  if (redirect !== 'follow') {
-    return fetch(url, { redirect: 'manual', headers: { 'user-agent': UA, accept: 'text/html,*/*' }, signal: AbortSignal.timeout(10000) });
-  }
+  if (redirect !== 'follow') return request(url);
   // Follow redirects by hand so every hop is checked against private address space (SSRF guard).
   let u = new URL(url);
   for (let hop = 0; hop < 5; hop++) {
     if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('unsupported redirect');
     await assertPublicHost(u.hostname);
-    const r = await fetch(u, { redirect: 'manual', headers: { 'user-agent': UA, accept: 'text/html,*/*' }, signal: AbortSignal.timeout(10000) });
+    const r = await request(u.href);
     const loc = r.headers.get('location');
     if (r.status >= 300 && r.status < 400 && loc) { r.body?.cancel().catch(() => {}); u = new URL(loc, u); continue; }
     return r;

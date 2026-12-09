@@ -129,3 +129,31 @@ test('a hung scan section is cut off and reported, not left holding the request'
   assert.match(r.findings[0].detail, /timed out/);
   assert.deepEqual(await settle('dns', Promise.resolve({ findings: [], facts: 1 })), { findings: [], facts: 1 });
 });
+
+test('website requests: private IP literals refused; responses become standard Response objects', async () => {
+  const { request } = await import('../src/scan/web.js');
+  await assert.rejects(request('http://127.0.0.1:9/'), /non-public/);
+  await assert.rejects(request('http://[::1]:9/'), /non-public/);
+  await assert.rejects(request('ftp://example.org/'), /unsupported/);
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/r') { res.writeHead(301, { location: 'https://x.example/' }); return res.end(); }
+    if (req.url === '/empty') { res.writeHead(204); return res.end(); }
+    if (req.url === '/slow') { res.writeHead(200); res.write('a'); return; } // never ends
+    res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['a=1', 'b=2'] }); res.end('Contact: mailto:s@x.com\n');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const anyLookup = (h, o, cb) => (typeof o === 'function' ? o : cb)(null, '127.0.0.1', 4);
+  try {
+    const ok = await request(`${base}/`, { lookup: anyLookup });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('content-type'), 'text/plain');
+    assert.match(await ok.text(), /^Contact:/);
+    const redir = await request(`${base}/r`, { lookup: anyLookup });
+    assert.equal(redir.status, 301);
+    assert.equal(redir.headers.get('location'), 'https://x.example/');
+    assert.equal((await request(`${base}/empty`, { lookup: anyLookup })).body, null);
+    const slow = await request(`${base}/slow`, { lookup: anyLookup, timeoutMs: 300 });
+    await assert.rejects(slow.text());
+  } finally { srv.closeAllConnections?.(); srv.close(); }
+});
