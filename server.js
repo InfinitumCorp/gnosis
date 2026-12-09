@@ -122,6 +122,10 @@ export function clientIp(req, mode = process.env.GNOSIS_TRUST_PROXY) {
   return String(raw).split(',')[0].trim().slice(0, 64);
 }
 
+// Optional company name: whitespace collapsed and trimmed, at most 80 characters, so the scan cache and
+// the seal lookup see the same key however the name was typed.
+const nameParam = (url) => String(url.searchParams.get('name') || '').replace(/\s+/g, ' ').trim().slice(0, 80).trim();
+
 export async function handle(req, res) {
   let url;
   // An absolute-form target like "http://[bad" makes URL() throw; unhandled, that would crash the process.
@@ -146,7 +150,7 @@ export async function handle(req, res) {
         if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.refused', reason: 'out-of-scope', domain, sub: who?.sub || null, ip: clientIp(req) });
         return send(res, 403, { error: `${domain} is not on this organization's authorized domain list. {GNOSIS} MIL scans only your own assets.` });
       }
-      const name = (url.searchParams.get('name') || '').slice(0, 80) || undefined;
+      const name = nameParam(url) || undefined;
       const key = `${domain}|${name || ''}`;
       const hit = cache.get(key);
       if (hit && Date.now() - hit.at < CACHE_MS) {
@@ -173,7 +177,7 @@ export async function handle(req, res) {
 
     if (p === '/api/seal') {
       const domain = normalizeDomain(url.searchParams.get('domain') || '');
-      const name = (url.searchParams.get('name') || '').slice(0, 80);
+      const name = nameParam(url);
       const hit = domain && cache.get(`${domain}|${name}`);
       if (!hit || Date.now() - hit.at >= CACHE_MS) return send(res, 404, { error: 'Run a scan first; seals are issued only for a scan from the last 10 minutes.' });
       const seal = issueSeal(hit.scan);
