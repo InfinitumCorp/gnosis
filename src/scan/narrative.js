@@ -73,8 +73,9 @@ export function riskShare(titles) {
 const series = (j) => (j?.timeline?.[0]?.data || []).map((d) => ({ date: d.date, value: Number(d.value) || 0 }));
 
 export async function scanNarrative(domain, name) {
-  const org = (name && name.trim()) || orgNameFromDomain(domain);
-  const q = `"${org.replace(/"/g, '')}"`;
+  // Quotes would break the exact-phrase query; a name that is only quotes/spaces falls back to the domain.
+  const org = String(name || '').replace(/["201c201d]/g, '').replace(/\s+/g, ' ').trim() || orgNameFromDomain(domain);
+  const q = `"${org}"`;
   const base = `${GDELT}?query=${encodeURIComponent(q)}&format=json&timespan=30d`;
   const out = [];
   const facts = { query: org };
