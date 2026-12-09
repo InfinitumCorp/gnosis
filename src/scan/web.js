@@ -231,7 +231,10 @@ export async function scanWeb(domain) {
   const upgradeP = (async (out) => {
     try {
       const r = await httpUpgrade(host);
-      out.push(r.upgraded
+      // A rate-limit or error answer says nothing about whether HTTP would have redirected.
+      out.push(!r.upgraded && (r.status === 429 || r.status >= 500)
+        ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', `Plain HTTP answered ${r.status}, so the redirect could not be checked right now.`, null, 0)
+        : r.upgraded
         ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', `Plain HTTP redirects (${r.status}) to HTTPS.`, null, 1)
         : finding('web.redirect', 'HTTP upgrades to HTTPS', 'warn', `Plain HTTP answered ${r.status} without redirecting to HTTPS.`, 'Redirect every http:// request to https://.', 1));
     } catch { out.push(finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', 'Port 80 did not answer (fine if HSTS preload covers you).', null, 0)); }
