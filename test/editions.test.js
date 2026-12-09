@@ -90,4 +90,7 @@ test('DNS-over-HTTPS answers parse for every record type', () => {
   assert.deepEqual(parseAnswer('MX', '10 route1.mx.cloudflare.net.'), { priority: 10, exchange: 'route1.mx.cloudflare.net' });
   assert.equal(parseAnswer('NS', 'cecelia.ns.cloudflare.com.'), 'cecelia.ns.cloudflare.com');
   assert.deepEqual(parseAnswer('CAA', '0 issue "letsencrypt.org"'), { tag: 'issue', value: 'letsencrypt.org' });
+  // RFC 3597 generic form some resolvers send for CAA
+  assert.deepEqual(parseAnswer('CAA', '\\# 22 00 05 69 73 73 75 65 6c 65 74 73 65 6e 63 72 79 70 74 2e 6f 72 67'), { tag: 'issue', value: 'letsencrypt.org' });
+  assert.deepEqual(parseAnswer('CAA', '\\# 2 00 09'), { tag: '', value: '\\# 2 00 09' }, 'truncated hex is not misread');
 });

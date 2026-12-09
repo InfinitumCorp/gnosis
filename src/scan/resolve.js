@@ -26,6 +26,12 @@ export function parseAnswer(type, data) {
   if (type === 'TXT') return unquote(data);
   if (type === 'MX') { const [pri, ...host] = String(data).trim().split(/\s+/); return { priority: Number(pri), exchange: host.join(' ').replace(/\.$/, '') }; }
   if (type === 'NS' || type === 'CNAME') return String(data).replace(/\.$/, '');
+  if (type === 'CAA' && /^\s*\\#\s+\d+/.test(String(data))) {
+    // Generic RFC 3597 form (\# <len> <hex>), sent by some DoH resolvers: flags(1) taglen(1) tag value.
+    const b = Buffer.from(String(data).trim().replace(/^\\#\s+\d+/, '').replace(/\s+/g, ''), 'hex');
+    const n = b[1] || 0;
+    return b.length >= 2 + n ? { tag: b.subarray(2, 2 + n).toString('latin1').toLowerCase(), value: b.subarray(2 + n).toString('utf8') } : { tag: '', value: String(data) };
+  }
   if (type === 'CAA') { const m = String(data).match(/^\s*\d+\s+(\w+)\s+"?([^"]*)"?/); return m ? { tag: m[1].toLowerCase(), value: m[2] } : { tag: '', value: String(data) }; }
   return String(data);
 }
