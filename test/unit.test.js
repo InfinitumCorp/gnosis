@@ -227,3 +227,12 @@ test('findDmarc climbs to the parent domain and never asks the bare TLD', async 
   assert.equal(await findDmarc('x.example.com', async (n) => (n === '_dmarc.x.example.com' ? [] : null)), null);
   assert.deepEqual(await findDmarc('example.com', look), { records: ['v=DMARC1; p=reject; sp=quarantine'], at: 'example.com' });
 });
+
+test('NS for a subdomain that is not its own zone comes from the parent zone', async () => {
+  const { findUp } = await import('../src/scan/dns.js');
+  const zone = { 'acme.com': ['ns1.dns.net', 'ns2.dns.net'], 'shop.acme.com': [] };
+  const lookup = async (n, t) => (t === 'NS' ? { answers: zone[n] || [] } : null);
+  assert.deepEqual(await findUp('shop.acme.com', 'NS', lookup), { answers: zone['acme.com'], at: 'acme.com' });
+  assert.deepEqual(await findUp('acme.com', 'NS', lookup), { answers: zone['acme.com'], at: 'acme.com' });
+  assert.equal(await findUp('shop.acme.com', 'A', lookup), null);
+});

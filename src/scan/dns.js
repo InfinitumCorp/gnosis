@@ -8,11 +8,16 @@ const unknown = (id, title) => finding(id, title, 'info', 'This could not be che
 // Relevant CAA record set (RFC 8659 3): the first non-empty set found climbing from the name toward the
 // registrable domain, so shop.example.com is covered by CAA at example.com. Returns { answers, at } or
 // null when a lookup on the way failed (unknown, not "missing").
-export async function findCaa(domain, lookup = tryDns) {
+export const findCaa = (domain, lookup = tryDns) => findUp(domain, 'CAA', lookup);
+
+// First non-empty record set of `type` climbing from the name toward its parent (never the bare TLD).
+// Also used for NS: a subdomain that is not its own zone (docs.example.com) is served by the parent's
+// name servers. Returns { answers, at } or null when a lookup on the way failed.
+export async function findUp(domain, type, lookup = tryDns) {
   const labels = domain.split('.');
   for (let i = 0; labels.length - i >= 2; i++) {
     const name = labels.slice(i).join('.');
-    const r = await lookup(name, 'CAA');
+    const r = await lookup(name, type);
     if (!r) return null;
     if (r.answers.length) return { answers: r.answers, at: name };
   }
@@ -28,7 +33,7 @@ export function caaPolicy(answers) {
 
 export async function scanDns(domain) {
   const out = [];
-  const [a, aaaa, ns, caa] = await Promise.all([tryDns(domain, 'A'), tryDns(domain, 'AAAA'), tryDns(domain, 'NS'), findCaa(domain)]);
+  const [a, aaaa, ns, caa] = await Promise.all([tryDns(domain, 'A'), tryDns(domain, 'AAAA'), findUp(domain, 'NS'), findCaa(domain)]);
 
   if (!a && !aaaa) out.push(unknown('dns.resolve', 'Domain resolves'));
   else if (!(a?.answers.length) && !(aaaa?.answers.length)) out.push(finding('dns.resolve', 'Domain resolves', 'fail', 'No A or AAAA record was found for the apex domain.', 'Publish an A/AAAA record (or confirm the domain is spelled correctly).', 3));
@@ -39,7 +44,7 @@ export async function scanDns(domain) {
 
   if (!ns) out.push(unknown('dns.ns', 'Redundant name servers'));
   else out.push(ns.answers.length >= 2
-    ? finding('dns.ns', 'Redundant name servers', 'pass', `${ns.answers.length} name servers: ${ns.answers.slice(0, 4).join(', ')}.`, null, 1)
+    ? finding('dns.ns', 'Redundant name servers', 'pass', `${ns.answers.length} name servers${ns.at && ns.at !== domain ? ` (zone ${ns.at})` : ''}: ${ns.answers.slice(0, 4).join(', ')}.`, null, 1)
     : finding('dns.ns', 'Redundant name servers', 'warn', `Only ${ns.answers.length} name server found.`, 'Use at least two name servers on separate networks.', 1));
 
   if (!caa) out.push(unknown('dns.caa', 'Certificate issuance locked (CAA)'));
