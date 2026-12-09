@@ -181,7 +181,9 @@ export async function scanEmail(domain) {
   const dmarcRec = dmarcAll ? dmarcAll[0] || null : undefined;
   // Effective DMARC policy rejects all unauthenticated mail (a single record, p=reject or inherited sp=reject, pct=100).
   const dmarcTags = dmarcRec && dmarcAll.length === 1 ? parseDmarc(dmarcRec) : null;
-  const dmarcTag = inherited && dmarcTags?.sp ? 'sp' : 'p';
+  // An invalid sp= falls back to p= (RFC 7489 6.3).
+  const validPolicy = (v) => ['none', 'quarantine', 'reject'].includes(String(v || '').toLowerCase());
+  const dmarcTag = inherited && validPolicy(dmarcTags?.sp) ? 'sp' : 'p';
   const dmarcRejectsAll = Boolean(dmarcTags) && String(dmarcTags[dmarcTag] || '').toLowerCase() === 'reject' && dmarcPct(dmarcTags.pct) === 100;
   const mtaSts = stsTxt ? stsTxt.find((r) => /^v=STSv1\b/i.test(r)) || null : undefined;
   // RFC 8461 3.1: more than one STSv1 record means senders assume no MTA-STS policy at all.
@@ -232,6 +234,7 @@ export async function scanEmail(domain) {
     if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', `DMARC rejects forged mail (${tag}=reject)${from}.`, null, 3));
     else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (${tag}=quarantine${pct < 100 ? `, only ${pct}%` : ''})${from}.`, `Move to ${tag}=reject once reports are clean.`, 3));
     else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC ${tag}=reject applies to only ${pct}% of mail${from}.`, 'Raise pct to 100.', 3));
+    else if (p !== 'none') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `The DMARC record${from} has ${t.p === undefined ? 'no p= tag' : `an invalid p=${String(t.p).slice(0, 20)}`}, so receivers ignore it or treat it as monitor-only: forged mail is still delivered.`, 'Set p=quarantine or p=reject (p= must come right after v=DMARC1).', 3));
     else out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `DMARC is monitor-only (${tag}=none)${from}: forged mail is still delivered.`, 'Review aggregate reports, then enforce with p=quarantine and p=reject.', 3));
     if (!t.rua) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', 'No rua address: you never see who is sending as you.', 'Add rua=mailto:dmarc@your-domain.', 1));
   }

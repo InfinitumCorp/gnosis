@@ -437,3 +437,32 @@ test('mxMatchesPolicy: exact names and one-label wildcards (RFC 8461 4.1)', asyn
   assert.equal(mxMatchesPolicy('mail.example.com', []), false);
   assert.equal(mxMatchesPolicy('example-com.mail.protection.outlook.com', ['*.mail.protection.outlook.com']), true);
 });
+
+test('scanEmail DMARC: missing/invalid p= is a fail, invalid inherited sp= falls back to p= (mocked DoH)', async () => {
+  const { scanEmail } = await import('../src/scan/email.js');
+  const zone = {
+    'nop.test': ['v=spf1 -all'], '_dmarc.nop.test': ['v=DMARC1; rua=mailto:d@nop.test'],
+    'badp.test': ['v=spf1 -all'], '_dmarc.badp.test': ['v=DMARC1; p=rejected; rua=mailto:d@badp.test'],
+    'sub.badsp.test': ['v=spf1 -all'], '_dmarc.badsp.test': ['v=DMARC1; p=reject; sp=bogus; rua=mailto:d@badsp.test'],
+  };
+  const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
+  process.env.GNOSIS_OFFLINE = '0';
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    const name = u.searchParams.get('name').replace(/\.$/, ''), type = u.searchParams.get('type');
+    const recs = type === 'TXT' ? zone[name] || [] : [];
+    return new Response(JSON.stringify({ Status: 0, Answer: recs.map((r) => ({ type: 16, data: `"${r}"` })) }), { status: 200 });
+  };
+  try {
+    const dmarc = async (d) => (await scanEmail(d)).findings.find((f) => f.id === 'mail.dmarc');
+    const a = await dmarc('nop.test');
+    assert.equal(a.status, 'fail'); assert.match(a.detail, /no p= tag/);
+    const b = await dmarc('badp.test');
+    assert.equal(b.status, 'fail'); assert.match(b.detail, /invalid p=rejected/);
+    const c = await dmarc('sub.badsp.test');
+    assert.equal(c.status, 'pass'); assert.match(c.detail, /p=reject\) \(inherited from badsp\.test\)/);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
+  }
+});
