@@ -116,6 +116,18 @@ export async function scanWeb(domain) {
     return { findings: out, facts };
   }
 
+  // HTTP -> HTTPS runs alongside everything else. The checks are independent; run one after another,
+  // a slow host could push the scan past the platform's 120 s limit. Findings keep their order.
+  const upgradeP = (async (out) => {
+    try {
+      const r = await httpUpgrade(domain);
+      out.push(r.upgraded
+        ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', `Plain HTTP redirects (${r.status}) to HTTPS.`, null, 1)
+        : finding('web.redirect', 'HTTP upgrades to HTTPS', 'warn', `Plain HTTP answered ${r.status} without redirecting to HTTPS.`, 'Redirect every http:// request to https://.', 1));
+    } catch { out.push(finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', 'Port 80 did not answer (fine if HSTS preload covers you).', null, 0)); }
+    return out;
+  })([]);
+
   // TLS certificate
   let cert = null;
   try { cert = await withTimeout(certInfo(domain), 9000, 'TLS'); } catch (e) { facts.tlsError = e.message; }
@@ -131,16 +143,8 @@ export async function scanWeb(domain) {
     else if (cert.protocol) out.push(finding('web.tlsver', 'Modern TLS', 'pass', `Negotiated ${cert.protocol}.`, null, 1));
   }
 
-  // HTTP -> HTTPS
-  try {
-    const r = await httpUpgrade(domain);
-    out.push(r.upgraded
-      ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', `Plain HTTP redirects (${r.status}) to HTTPS.`, null, 1)
-      : finding('web.redirect', 'HTTP upgrades to HTTPS', 'warn', `Plain HTTP answered ${r.status} without redirecting to HTTPS.`, 'Redirect every http:// request to https://.', 1));
-  } catch { out.push(finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', 'Port 80 did not answer (fine if HSTS preload covers you).', null, 0)); }
-
   // Security headers on the home page (follow redirects, but only to public hosts).
-  if (cert) {
+  const headersP = !cert ? [] : (async (out) => {
     try {
       const r = await get(`https://${domain}/`, { redirect: 'follow' });
       r.body?.cancel().catch(() => {}); // only the headers are needed
@@ -172,7 +176,10 @@ export async function scanWeb(domain) {
     } catch (e) {
       out.push(finding('web.headers', 'Security headers', 'info', `The home page could not be read (${e.message}).`, null, 0));
     }
+    return out;
+  })([]);
 
+  const securityTxtP = !cert ? [] : (async (out) => {
     try {
       const r = await get(`https://${domain}/.well-known/security.txt`, { redirect: 'follow' });
       const body = r.ok ? await readCapped(r, 32768) : (r.body?.cancel().catch(() => {}), '');
@@ -186,7 +193,9 @@ export async function scanWeb(domain) {
       // Report it rather than silently dropping the check (timeouts here are usually transient).
       out.push(finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'info', `security.txt could not be read right now (${e.name === 'TimeoutError' ? 'timed out' : e.message}).`, null, 0));
     }
-  }
+    return out;
+  })([]);
 
+  for (const part of await Promise.all([upgradeP, headersP, securityTxtP])) out.push(...part);
   return { findings: out, facts };
 }
