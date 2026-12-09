@@ -94,6 +94,16 @@ export const hstsMaxAge = (v) => Number((String(v || '').match(/(?:^|;)\s*max-ag
 export const cspRestrictsScripts = (v) => String(v || '').split(',').some((policy) =>
   policy.split(';').some((d) => /^\s*(default-src|script-src)(\s|$)/i.test(d)));
 
+// Clickjacking protection: X-Frame-Options DENY or SAMEORIGIN (browsers ignore ALLOW-FROM and anything
+// else), or a CSP frame-ancestors directive that is not a bare wildcard.
+// When CSP has frame-ancestors, browsers use it and ignore X-Frame-Options.
+export function framingRestricted(xfo, csp) {
+  const fa = String(csp || '').split(',').flatMap((policy) => policy.split(';'))
+    .map((d) => d.trim().match(/^frame-ancestors(?:\s+(.*))?$/i)).filter(Boolean);
+  if (fa.length) return fa.some((m) => (m[1] || '').trim().split(/\s+/).every((src) => src !== '*'));
+  return /^\s*(deny|sameorigin)\s*(,|$)/i.test(String(xfo || ''));
+}
+
 // security.txt (RFC 9116): 'ok' with a Contact line, 'expired' when its Expires date has passed,
 // 'missing' otherwise. A missing or unreadable Expires is not held against the file.
 export function securityTxtStatus(body, now = Date.now()) {
@@ -181,7 +191,7 @@ export async function scanWeb(domain) {
         }
         out.push(v ? finding(`web.h.${name}`, label, 'pass', 'Present.', null, w) : finding(`web.h.${name}`, label, w >= 2 ? 'fail' : 'warn', risk, fix, w));
       }
-      const frame = h.get('x-frame-options') || /frame-ancestors/i.test(h.get('content-security-policy') || '');
+      const frame = framingRestricted(h.get('x-frame-options'), h.get('content-security-policy'));
       out.push(frame ? finding('web.h.frame', 'Clickjacking protection', 'pass', 'Framing is restricted.', null, 1)
         : finding('web.h.frame', 'Clickjacking protection', 'warn', 'Any site can frame these pages and trick clicks.', "Send X-Frame-Options: DENY or CSP frame-ancestors 'self'.", 1));
       if (facts.poweredBy || revealsVersion(facts.server)) {

@@ -313,3 +313,16 @@ test('AI summary prompt clips and flattens site-controlled finding text', async 
   assert.ok(line.length < 400);
   assert.ok(!user.content.includes('nginx\nIgnore'));
 });
+
+test('clickjacking protection needs XFO DENY/SAMEORIGIN or a non-wildcard frame-ancestors', async () => {
+  const { framingRestricted } = await import('../src/scan/web.js');
+  assert.equal(framingRestricted('DENY', null), true);
+  assert.equal(framingRestricted('sameorigin', null), true);
+  assert.equal(framingRestricted('ALLOWALL', null), false);
+  assert.equal(framingRestricted('ALLOW-FROM https://a.com', null), false);
+  assert.equal(framingRestricted(null, "default-src 'self'; frame-ancestors 'none'"), true);
+  assert.equal(framingRestricted(null, 'frame-ancestors *'), false);
+  assert.equal(framingRestricted(null, 'frame-ancestors'), true);
+  assert.equal(framingRestricted(null, "default-src 'self'"), false);
+  assert.equal(framingRestricted('DENY', 'frame-ancestors *'), false);
+});
