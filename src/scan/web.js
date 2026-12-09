@@ -3,20 +3,24 @@
 import tls from 'node:tls';
 import { assertPublicHost, finding, UA, withTimeout } from './util.js';
 
+// Facts from a peer certificate. Never throws: a hostile server controls these fields, and an exception
+// inside the TLS connect callback would escape every try/catch and crash the process.
+export function certFacts(sock, c) {
+  const d = c?.valid_to ? new Date(c.valid_to) : null;
+  return {
+    authorized: !!sock.authorized,
+    authError: sock.authorizationError ? String(sock.authorizationError) : null,
+    protocol: sock.getProtocol?.() || null,
+    issuer: c?.issuer?.O || c?.issuer?.CN || null,
+    validTo: d && !Number.isNaN(d.getTime()) ? d.toISOString() : null,
+    altNames: String(c?.subjectaltname || '').split(',').map((s) => s.trim().replace(/^DNS:/, '')).filter(Boolean),
+  };
+}
+
 function certInfo(host) {
   return new Promise((resolve, reject) => {
     const sock = tls.connect({ host, port: 443, servername: host, timeout: 8000, rejectUnauthorized: false }, () => {
-      const c = sock.getPeerCertificate();
-      const out = {
-        authorized: sock.authorized,
-        authError: sock.authorizationError ? String(sock.authorizationError) : null,
-        protocol: sock.getProtocol(),
-        issuer: c?.issuer?.O || c?.issuer?.CN || null,
-        validTo: c?.valid_to ? new Date(c.valid_to).toISOString() : null,
-        altNames: (c?.subjectaltname || '').split(',').map((s) => s.trim().replace(/^DNS:/, '')).filter(Boolean),
-      };
-      sock.end();
-      resolve(out);
+      try { resolve(certFacts(sock, sock.getPeerCertificate())); } catch (e) { reject(e); } finally { sock.end(); }
     });
     sock.on('timeout', () => { sock.destroy(); reject(new Error('TLS timed out')); });
     sock.on('error', reject);
@@ -84,7 +88,7 @@ export async function scanWeb(domain) {
     const days = cert.validTo ? Math.floor((Date.parse(cert.validTo) - Date.now()) / 86400000) : null;
     if (!cert.authorized) out.push(finding('web.tls', 'HTTPS certificate', 'fail', `The certificate is not trusted (${cert.authError}).`, 'Install a certificate from a public CA that covers this hostname.', 3));
     else if (days !== null && days < 14) out.push(finding('web.tls', 'HTTPS certificate', 'warn', `Trusted, but it expires in ${days} day(s).`, 'Renew now and automate renewal.', 3));
-    else out.push(finding('web.tls', 'HTTPS certificate', 'pass', `Trusted certificate from ${cert.issuer || 'a public CA'}, valid for ${days} more days.`, null, 3));
+    else out.push(finding('web.tls', 'HTTPS certificate', 'pass', `Trusted certificate from ${cert.issuer || 'a public CA'}${days === null ? '' : `, valid for ${days} more days`}.`, null, 3));
     if (cert.protocol && /TLSv1(\.1)?$/.test(cert.protocol)) out.push(finding('web.tlsver', 'Modern TLS', 'fail', `Negotiated ${cert.protocol}, which is deprecated.`, 'Disable TLS 1.0 and 1.1.', 2));
     else if (cert.protocol) out.push(finding('web.tlsver', 'Modern TLS', 'pass', `Negotiated ${cert.protocol}.`, null, 1));
   }

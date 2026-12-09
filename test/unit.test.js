@@ -126,3 +126,15 @@ test('rate limit allows N per hour per IP', () => {
   assert.equal(allow('203.0.113.9', 3, t), false);
   assert.equal(allow('203.0.113.9', 3, t + 3600001), true);
 });
+
+test('certFacts never throws on hostile certificate fields', async () => {
+  const { certFacts } = await import('../src/scan/web.js');
+  const sock = { authorized: true, authorizationError: null, getProtocol: () => 'TLSv1.3' };
+  const bad = certFacts(sock, { valid_to: 'not a date', subjectaltname: 'DNS:a.com, DNS:b.com' });
+  assert.equal(bad.validTo, null);
+  assert.deepEqual(bad.altNames, ['a.com', 'b.com']);
+  const ok = certFacts(sock, { valid_to: 'Jan  1 00:00:00 2030 GMT', issuer: { O: 'CA' } });
+  assert.equal(ok.validTo, '2030-01-01T00:00:00.000Z');
+  assert.equal(ok.issuer, 'CA');
+  assert.equal(certFacts({}, undefined).validTo, null);
+});
