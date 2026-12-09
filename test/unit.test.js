@@ -348,3 +348,27 @@ test('scanDns: a failed A lookup beside an empty AAAA is unknown, not "no addres
   const none = await scanDns('acme.com', async () => ({ answers: [], secure: false }));
   assert.equal(none.findings.find((f) => f.id === 'dns.resolve').status, 'fail');
 });
+
+test('narrative: a failed volume call is not reported as "no news coverage"', async () => {
+  const { scanNarrative } = await import('../src/scan/narrative.js');
+  const orig = globalThis.fetch;
+  const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  globalThis.fetch = async (u) => {
+    const s = String(u);
+    if (s.includes('timelinevolraw')) throw new Error('HTTP 429');
+    if (s.includes('timelinetone')) return json({ timeline: [{ data: [{ date: 'd1', value: 1.5 }] }] });
+    return json({ articles: [{ title: 'A', url: 'https://n.example/a' }, { title: 'B', url: 'https://n.example/b' }] });
+  };
+  const gap = process.env.GNOSIS_GDELT_GAP_MS;
+  process.env.GNOSIS_GDELT_GAP_MS = '0';
+  try {
+    const r = await scanNarrative('volfail-test.com', 'Volfail Unique Co');
+    const vol = r.findings.find((f) => f.id === 'nar.volume');
+    assert.doesNotMatch(vol.detail, /No news coverage/);
+    assert.match(vol.detail, /At least 2 recent article/);
+    assert.equal(r.facts.mentions30d, null);
+  } finally {
+    globalThis.fetch = orig;
+    if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
+  }
+});

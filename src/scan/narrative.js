@@ -124,7 +124,7 @@ export async function scanNarrative(domain, name) {
   const risk = riskShare(articles.map((a) => a.title || ''));
 
   Object.assign(facts, {
-    mentions30d: total,
+    mentions30d: vol.status === 'fulfilled' ? total : null, // null = the count could not be read (not zero)
     avgTone,
     spikeZ: Number(sp.z.toFixed(2)),
     volume,
@@ -134,8 +134,11 @@ export async function scanNarrative(domain, name) {
     recent: articles.slice(0, 8).map((a) => ({ title: a.title, url: a.url, source: a.domain, seen: a.seendate })),
   });
 
+  // A failed volume call is not "no coverage": say what is known instead.
   out.push(finding('nar.volume', 'Media footprint (30 days)', 'info',
-    total ? `${total} news mention(s) of “${org}” across the global news index.` : `No news coverage of “${org}” in 30 days. Quiet is good, until the first story defines you.`, null, 0));
+    vol.status !== 'fulfilled'
+      ? (articles.length ? `At least ${articles.length} recent article(s) mention “${org}”; the full 30-day count could not be read right now.` : `The 30-day mention count for “${org}” could not be read right now.`)
+      : total ? `${total} news mention(s) of “${org}” across the global news index.` : `No news coverage of “${org}” in 30 days. Quiet is good, until the first story defines you.`, null, 0));
 
   if (avgTone !== null) {
     out.push(avgTone < -3
