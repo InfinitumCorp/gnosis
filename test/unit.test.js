@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeDomain, isPublicAddress } from '../src/scan/util.js';
-import { spfVerdict, parseDmarc, mxStatus } from '../src/scan/email.js';
+import { spfVerdict, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus } from '../src/scan/email.js';
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
@@ -153,4 +153,22 @@ test('narrative query strips quotes and falls back to the domain name', async ()
     globalThis.fetch = orig;
     if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
   }
+});
+
+test('SPF redirect= is followed when the record has no all mechanism (RFC 7208 6.1)', async () => {
+  assert.equal(spfRedirect('v=spf1 redirect=_spf.Example.com.'), '_spf.example.com');
+  assert.equal(spfRedirect('v=spf1 include:x.com -all redirect=_spf.example.com'), null); // all wins, redirect ignored
+  assert.equal(spfRedirect('v=spf1 redirect=%{d}._spf.example.com'), null);
+  assert.equal(spfRedirect('v=spf1 mx'), null);
+  const zone = {
+    '_spf.example.com': ['v=spf1 include:mail.example.net -all'],
+    'loop.example.com': ['v=spf1 redirect=loop.example.com'],
+    'none.example.com': ['google-site-verification=x'],
+  };
+  const lookup = async (n) => (n === 'down.example.com' ? null : zone[n] || []);
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=_spf.example.com', lookup), { verdict: 'strict', via: '_spf.example.com' });
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 mx ~all', lookup), { verdict: 'soft', via: null });
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=none.example.com', lookup), { verdict: 'broken', via: 'none.example.com' });
+  assert.equal(await resolveSpfVerdict('v=spf1 redirect=down.example.com', lookup), null);
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=loop.example.com', lookup), { verdict: 'neutral', via: 'loop.example.com' }); // bounded
 });

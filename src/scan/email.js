@@ -28,6 +28,33 @@ export function spfVerdict(spf) {
   return { '+': 'open', '-': 'strict', '~': 'soft', '?': 'neutral' }[q];
 }
 
+// SPF redirect= modifier (RFC 7208 6.1): used only when the record has no all mechanism.
+// Returns the target domain, or null (none, or it uses macros we cannot expand).
+export function spfRedirect(spf) {
+  if (!spf || spf.trim().split(/\s+/).some((t) => /^[+\-~?]?all$/i.test(t))) return null;
+  const m = spf.trim().split(/\s+/).map((t) => t.match(/^redirect=(.+)$/i)).find(Boolean);
+  const target = m ? m[1].trim().toLowerCase().replace(/\.$/, '') : '';
+  return target && !target.includes('%') && /^[a-z0-9_.-]+$/.test(target) ? target : null;
+}
+
+// Follow up to `hops` SPF redirects. Returns { verdict, via } where via is the last redirect target,
+// or null when a redirect target could not be looked up.
+export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
+  let rec = spf, via = null;
+  for (let i = 0; i < hops; i++) {
+    const target = spfRedirect(rec);
+    if (!target) break;
+    const recs = await lookupTxt(target);
+    if (!recs) return null;
+    const next = recs.filter((r) => /^v=spf1\b/i.test(r));
+    via = target;
+    // RFC 7208 6.1: a redirect to a domain without exactly one SPF record is a permanent error.
+    if (next.length !== 1) return { verdict: 'broken', via };
+    rec = next[0];
+  }
+  return { verdict: spfVerdict(rec), via };
+}
+
 // Classify MX answers. A null MX (RFC 7505, exchange ".") means the domain accepts no mail,
 // so a lone null record must not be reported as a mail server or trigger mail-transport checks.
 export function mxStatus(answers) {
@@ -61,13 +88,17 @@ export async function scanEmail(domain) {
   } else if (spfRecords.length > 1) {
     out.push(finding('mail.spf', 'Sender policy (SPF)', 'fail', 'More than one SPF record: receivers treat this as a permanent error and SPF stops protecting you.', 'Merge them into a single v=spf1 record.', 2));
   } else {
-    const v = spfVerdict(spf);
+    const r = await resolveSpfVerdict(spf, txt);
+    const v = r ? r.verdict : 'unknown';
+    const via = r?.via ? ` (via redirect to ${r.via})` : '';
     const map = {
+      unknown: ['info', 'SPF redirects to another domain whose record could not be looked up right now.', null, 0],
+      broken: ['fail', `SPF redirects to ${r?.via}, which does not publish exactly one SPF record, so receivers treat SPF as a permanent error.`, 'Point redirect= at a domain with a single valid v=spf1 record.', 2],
       missing: ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing).', 2],
-      open: ['fail', 'SPF ends in +all, which authorizes every server on the internet.', 'Replace +all with -all.', 2],
-      neutral: ['warn', 'SPF exists but does not tell receivers to reject other senders.', 'End the record with -all or ~all.', 2],
-      soft: ['pass', 'SPF soft-fails unknown senders (~all).', null, 2],
-      strict: ['pass', 'SPF rejects unknown senders (-all).', null, 2],
+      open: ['fail', `SPF ends in +all${via}, which authorizes every server on the internet.`, 'Replace +all with -all.', 2],
+      neutral: ['warn', `SPF exists but does not tell receivers to reject other senders${via}.`, 'End the record with -all or ~all.', 2],
+      soft: ['pass', `SPF soft-fails unknown senders (~all)${via}.`, null, 2],
+      strict: ['pass', `SPF rejects unknown senders (-all)${via}.`, null, 2],
     };
     const [s, d, f, w] = map[v];
     out.push(finding('mail.spf', 'Sender policy (SPF)', s, d, f, w));
