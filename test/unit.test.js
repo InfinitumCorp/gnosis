@@ -20,7 +20,7 @@ test('normalizeDomain accepts real domains and strips URLs', () => {
 });
 
 test('normalizeDomain rejects IPs, internal names and junk', () => {
-  for (const bad of ['127.0.0.1', '10.0.0.1', '::1', 'localhost', 'printer.local', 'intranet', 'a', '', 'exa mple.com', 'foo.internal', '-bad.com', null]) {
+  for (const bad of ['127.0.0.1', '10.0.0.1', '::1', 'localhost', 'printer.local', 'intranet', 'a', '', 'exa mple.com', 'foo.internal', '-bad.com', '1.0.0.127.in-addr.arpa', 'router.home.arpa', 'abc.onion', 'x.alt', null]) {
     assert.equal(normalizeDomain(bad), null, String(bad));
   }
 });

@@ -25,7 +25,8 @@ export function normalizeDomain(input) {
   s = s.replace(/^www\./, '');
   if (net.isIP(s)) return null;
   if (!HOST.test(s)) return null;
-  if (/(^|\.)(localhost|local|internal|intranet|lan|home|corp|test|invalid|example)$/.test(s)) return null;
+  // Special-use names (RFC 6761, 7686, 9476): also reverse-DNS zones (.arpa), Tor (.onion) and .alt.
+  if (/(^|\.)(localhost|localdomain|local|internal|intranet|lan|home|corp|test|invalid|example|onion|arpa|alt)$/.test(s)) return null;
   return s;
 }
 
