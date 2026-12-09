@@ -47,7 +47,11 @@ export const EDITIONS = {
 };
 
 export function currentEdition(env = process.env) {
-  const id = String(env.GNOSIS_EDITION || 'business').toLowerCase();
+  const raw = String(env.GNOSIS_EDITION || 'business').trim().toLowerCase();
+  const id = raw === 'mil' ? 'military' : raw;
+  // Unknown values keep the documented business fallback, but say so: a typo of "military" would
+  // otherwise silently drop sign-in, the scope lock and the audit log.
+  if (!EDITIONS[id]) console.warn(`{GNOSIS} unknown GNOSIS_EDITION "${raw.slice(0, 40)}"; running the business edition (valid: civilian, business, military).`);
   const e = EDITIONS[id] || EDITIONS.business;
   // GNOSIS_OFFLINE=1: no third-party sources (news index, CT logs, public DoH); system DNS only.
   return { ...e, externalSources: env.GNOSIS_OFFLINE !== '1' };

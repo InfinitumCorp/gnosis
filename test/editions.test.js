@@ -19,6 +19,7 @@ test('GNOSIS_* settings lose a stray byte-order mark and whitespace', () => {
 test('editions: civilian, business and military have the right guard rails', () => {
   assert.equal(currentEdition({}).id, 'business');
   assert.equal(currentEdition({ GNOSIS_EDITION: 'nonsense' }).id, 'business');
+  assert.equal(currentEdition({ GNOSIS_EDITION: 'MIL' }).id, 'military');
   const mil = currentEdition({ GNOSIS_EDITION: 'military' });
   assert.equal(mil.analytics, false, 'military products are excluded from Amplitude');
   assert.equal(mil.publicSeals, false);

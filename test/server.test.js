@@ -40,3 +40,14 @@ test('readCapped stops reading an endless body at the cap', async () => {
   assert.ok(pulls < 50);
   assert.equal(await readCapped(new Response('Contact: mailto:a@b.c'), 5000), 'Contact: mailto:a@b.c');
 });
+
+test('CT summary ignores look-alike domains that merely end with the same letters', async () => {
+  const { summarizeCt } = await import('../src/scan/ct.js');
+  const s = summarizeCt([
+    { name_value: 'www.acme.com\nnotacme.com\ndev.notacme.com', not_after: '2999-01-01T00:00:00' },
+    { name_value: '*.acme.com', not_after: '2999-01-01T00:00:00' },
+  ], 'acme.com', 0);
+  assert.equal(s.total, 1);
+  assert.deepEqual(s.sample, ['www.acme.com']);
+  assert.deepEqual(s.risky, []);
+});

@@ -9,7 +9,7 @@ export function summarizeCt(entries, domain, now = Date.now()) {
   for (const e of entries) {
     for (const raw of String(e.name_value || '').split('\n')) {
       const n = raw.trim().toLowerCase().replace(/^\*\./, '');
-      if (!n.endsWith(domain)) continue;
+      if (n !== domain && !n.endsWith(`.${domain}`)) continue; // not look-alikes such as notexample.com
       const exp = Date.parse(e.not_after || '') || 0;
       if (!names.has(n) || names.get(n) < exp) names.set(n, exp);
     }
