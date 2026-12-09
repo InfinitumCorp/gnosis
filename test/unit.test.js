@@ -593,3 +593,11 @@ test('certErrorText: OpenSSL verification codes in plain words', async () => {
   assert.equal(certErrorText('SOME_NEW_CODE'), 'SOME_NEW_CODE');
   assert.equal(certErrorText(null), 'unknown reason');
 });
+
+test('readFailure: certificate rejections and timeouts in a few words', async () => {
+  const { readFailure } = await import('../src/scan/web.js');
+  const alt = Object.assign(new Error("Hostname/IP does not match certificate's altnames: Host: a.b. is not in the cert's altnames: DNS:*.c"), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' });
+  assert.equal(readFailure(alt), 'the certificate does not cover this hostname');
+  assert.equal(readFailure(Object.assign(new Error('x'), { name: 'TimeoutError' })), 'timed out');
+  assert.equal(readFailure(new Error('HTTP 403')), 'HTTP 403');
+});

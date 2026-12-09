@@ -54,6 +54,9 @@ const CERT_ERRORS = {
 };
 export const certErrorText = (code) => CERT_ERRORS[code] || (code ? String(code) : 'unknown reason');
 
+// Why a page request failed, in a few words: a certificate rejection carries Node's long altnames message.
+export const readFailure = (e) => e?.name === 'TimeoutError' ? 'timed out' : CERT_ERRORS[e?.code] || e?.message || 'unknown error';
+
 export async function certInfo(host, port = 443) {
   try { return await certInfoOnce(host, port, {}); } catch (e) {
     if (!isProtocolError(e)) throw e;
@@ -329,7 +332,7 @@ export async function scanWeb(domain) {
         out.push(finding('web.banner', 'Software version disclosure', 'warn', `Headers reveal ${[facts.server, facts.poweredBy].filter(Boolean).join(' / ')}, which tells attackers what to target.`, 'Remove version numbers from Server and X-Powered-By.', 0.5));
       }
     } catch (e) {
-      out.push(finding('web.headers', 'Security headers', 'info', `The home page could not be read (${e.name === 'TimeoutError' ? 'timed out' : e.message}).`, null, 0));
+      out.push(finding('web.headers', 'Security headers', 'info', `The home page could not be read (${readFailure(e)}).`, null, 0));
     }
     return out;
   })([]);
@@ -351,7 +354,7 @@ export async function scanWeb(domain) {
         : finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'No security.txt: people who find a hole in your systems have no safe way to tell you.', 'Publish /.well-known/security.txt with Contact and Expires.', 1));
     } catch (e) {
       // Report it rather than silently dropping the check (timeouts here are usually transient).
-      out.push(finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'info', `security.txt could not be read right now (${e.name === 'TimeoutError' ? 'timed out' : e.message}).`, null, 0));
+      out.push(finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'info', `security.txt could not be read right now (${readFailure(e)}).`, null, 0));
     }
     return out;
   })([]);
