@@ -37,6 +37,24 @@ test('fails over on 429 to next model', async () => {
   assert.notEqual(used[0], used[1]);
 });
 
+test('a huge Retry-After benches a model for at most a day', async () => {
+  resetGoogleState();
+  const used = [];
+  const f = async (url, o) => {
+    if (url.includes('/models')) return res(200, LIST);
+    used.push(JSON.parse(o.body).model);
+    return used.length === 1 ? res(429, 'RESOURCE_EXHAUSTED', { 'retry-after': '99999999' }) : ok('hi');
+  };
+  await googleChat([{ role: 'user', content: 'x' }], { env, fetchImpl: f });
+  const { candidates } = await import('../src/ai/google.js');
+  assert.ok(!(await candidates('smart', env, f)).includes(used[0]));
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 25 * 3600 * 1000;
+    assert.ok((await candidates('smart', env, f)).includes(used[0]));
+  } finally { Date.now = realNow; }
+});
+
 test('geo-block is a failover error and cools Google for the hour', async () => {
   resetGoogleState();
   let calls = 0;
