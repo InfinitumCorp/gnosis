@@ -81,6 +81,8 @@ test('riskShare counts headlines with risk language once each', () => {
   assert.equal(orgNameFromDomain('infinitum-corporation.ai'), 'infinitum corporation');
   // Multi-part public suffixes: the registrable name is one label earlier than the TLD pair.
   assert.equal(orgNameFromDomain('example.co.uk'), 'example');
+  assert.equal(orgNameFromDomain('xn--mnchen-3ya.de'), 'münchen');
+  assert.equal(orgNameFromDomain('xn--e1afmkfd.xn--p1ai'), 'пример');
   assert.equal(orgNameFromDomain('acme.com.au'), 'acme');
   assert.equal(orgNameFromDomain('foo.org.uk'), 'foo');
   assert.equal(orgNameFromDomain('x.co.jp'), 'x');

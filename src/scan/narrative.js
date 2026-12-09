@@ -1,6 +1,7 @@
 // "Know the enemy": what the world's news is saying about you, from the public GDELT 2.0 index.
 // Volume over 30 days, average tone, spike detection, and how much coverage carries risk language
 // (the RiskFab™ / DoubtSprout™ patterns Infinitum's Reflexive Capital Warfare™ practice tracks).
+import { domainToUnicode } from 'node:url';
 import { fetchJson, finding, withTimeout } from './util.js';
 
 const GDELT = 'https://api.gdeltproject.org/api/v2/doc/doc';
@@ -44,7 +45,8 @@ export const RISK_TERMS = [
 const SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'mil', 'ne', 'nom', 'or', 'gen', 'asn', 'gouv', 'ltd', 'plc']);
 
 export function orgNameFromDomain(domain) {
-  const parts = String(domain).split('.').filter(Boolean);
+  // Punycode (xn--mnchen-3ya.de) is searched as the name people write (münchen).
+  const parts = domainToUnicode(String(domain)).split('.').filter(Boolean);
   const tld = parts.at(-1) || '';
   const idx = tld.length === 2 && SECOND_LEVEL.has((parts.at(-2) || '').toLowerCase()) ? parts.length - 3 : parts.length - 2;
   return (parts[idx] || domain).replace(/[-_]+/g, ' ');
