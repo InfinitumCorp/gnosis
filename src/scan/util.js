@@ -1,6 +1,7 @@
 // Shared helpers for {GNOSIS} scans. Every network call is passive, public and time-boxed.
 import { lookup } from 'node:dns/promises';
 import net from 'node:net';
+import { domainToASCII } from 'node:url';
 
 export const UA = 'GNOSIS-ExposureScan/0.1 (+https://infinitumcorporation.ai; passive public checks)';
 
@@ -15,7 +16,11 @@ export function normalizeDomain(input) {
   s = s.split(/[/?#]/)[0];                              // path, query, fragment
   s = s.replace(/^[^@]*@/, '');                         // userinfo
   s = s.replace(/:\d+$/, '');                           // port
+  s = s.replace(/[。．｡]/g, '.');          // ideographic / full-width dots
   s = s.replace(/\.$/, '');                             // trailing dot
+  // Internationalized names (münchen.de, пример.рф) become their punycode form (xn--...), which is
+  // what DNS, TLS and CT logs use. Invalid IDNs come back empty and are rejected below.
+  if (/[^\x00-\x7f]/.test(s)) s = domainToASCII(s);
   s = s.replace(/^www\./, '');
   if (net.isIP(s)) return null;
   if (!HOST.test(s)) return null;

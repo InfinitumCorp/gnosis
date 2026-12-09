@@ -13,6 +13,10 @@ test('normalizeDomain accepts real domains and strips URLs', () => {
   assert.equal(normalizeDomain('https://www.Example.com/path?q=1'), 'example.com');
   assert.equal(normalizeDomain('user@shop.example.co.uk:8443'), 'shop.example.co.uk');
   assert.equal(normalizeDomain('infinitumcorporation.ai.'), 'infinitumcorporation.ai');
+  assert.equal(normalizeDomain('https://www.München.de/'), 'xn--mnchen-3ya.de');
+  assert.equal(normalizeDomain('пример.рф'), 'xn--e1afmkfd.xn--p1ai');
+  assert.equal(normalizeDomain('пример。рф'), 'xn--e1afmkfd.xn--p1ai');
+  assert.equal(normalizeDomain('bad_host.com'), null);
 });
 
 test('normalizeDomain rejects IPs, internal names and junk', () => {
