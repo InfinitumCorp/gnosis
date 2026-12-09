@@ -99,6 +99,10 @@ export async function scanEmail(domain) {
   const inherited = dmarcSet?.at && dmarcSet.at !== domain ? dmarcSet.at : null;
   const from = inherited ? ` (inherited from ${inherited})` : '';
   const dmarcRec = dmarcAll ? dmarcAll[0] || null : undefined;
+  // Effective DMARC policy rejects all unauthenticated mail (a single record, p=reject or inherited sp=reject, pct=100).
+  const dmarcTags = dmarcRec && dmarcAll.length === 1 ? parseDmarc(dmarcRec) : null;
+  const dmarcTag = inherited && dmarcTags?.sp ? 'sp' : 'p';
+  const dmarcRejectsAll = Boolean(dmarcTags) && String(dmarcTags[dmarcTag] || '').toLowerCase() === 'reject' && dmarcPct(dmarcTags.pct) === 100;
   const mtaSts = stsTxt ? stsTxt.find((r) => /^v=STSv1\b/i.test(r)) || null : undefined;
   const tlsRpt = rptTxt ? rptTxt.find((r) => /^v=TLSRPTv1\b/i.test(r)) || null : undefined;
 
@@ -113,7 +117,9 @@ export async function scanEmail(domain) {
     const map = {
       unknown: ['info', 'SPF redirects to another domain whose record could not be looked up right now.', null, 0],
       broken: ['fail', `SPF redirects to ${r?.via}, which does not publish exactly one SPF record, so receivers treat SPF as a permanent error.`, 'Point redirect= at a domain with a single valid v=spf1 record.', 2],
-      missing: ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing).', 2],
+      missing: dmarcRejectsAll
+        ? ['warn', `No SPF record. DMARC ${dmarcTag}=reject${from} still stops forged mail at receivers that check it, but some filters rely on SPF alone.`, 'Publish v=spf1 with your real senders and -all (just v=spf1 -all if this domain sends no mail).', 2]
+        : ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing).', 2],
       open: ['fail', `SPF ends in +all${via}, which authorizes every server on the internet.`, 'Replace +all with -all.', 2],
       neutral: ['warn', `SPF exists but does not tell receivers to reject other senders${via}.`, 'End the record with -all or ~all.', 2],
       soft: ['pass', `SPF soft-fails unknown senders (~all)${via}.`, null, 2],
@@ -131,13 +137,14 @@ export async function scanEmail(domain) {
   } else if (!dmarcRec) {
     out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', 'No DMARC record: forged mail from this domain lands in inboxes, which is how most invoice and CEO fraud starts.', 'Publish _dmarc with p=none and a rua address, review reports, then move to p=quarantine and p=reject.', 3));
   } else {
-    const t = parseDmarc(dmarcRec);
-    const p = ((inherited && t.sp) || t.p || '').toLowerCase();
+    const t = dmarcTags;
+    const tag = dmarcTag; // which tag governs this name (sp= when inherited from a parent that sets it)
+    const p = (t[tag] || '').toLowerCase();
     const pct = dmarcPct(t.pct);
-    if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', `DMARC rejects forged mail (p=reject)${from}.`, null, 3));
-    else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (p=quarantine${pct < 100 ? `, only ${pct}%` : ''})${from}.`, 'Move to p=reject once reports are clean.', 3));
-    else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC p=reject applies to only ${pct}% of mail${from}.`, 'Raise pct to 100.', 3));
-    else out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `DMARC is monitor-only (p=none)${from}: forged mail is still delivered.`, 'Review aggregate reports, then enforce with p=quarantine and p=reject.', 3));
+    if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', `DMARC rejects forged mail (${tag}=reject)${from}.`, null, 3));
+    else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (${tag}=quarantine${pct < 100 ? `, only ${pct}%` : ''})${from}.`, `Move to ${tag}=reject once reports are clean.`, 3));
+    else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC ${tag}=reject applies to only ${pct}% of mail${from}.`, 'Raise pct to 100.', 3));
+    else out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `DMARC is monitor-only (${tag}=none)${from}: forged mail is still delivered.`, 'Review aggregate reports, then enforce with p=quarantine and p=reject.', 3));
     if (!t.rua) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', 'No rua address: you never see who is sending as you.', 'Add rua=mailto:dmarc@your-domain.', 1));
   }
 
