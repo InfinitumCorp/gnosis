@@ -351,6 +351,11 @@ test('scanDns: a failed A lookup beside an empty AAAA is unknown, not "no addres
   assert.equal(by['dns.dnssec'].status, 'pass');
   const none = await scanDns('acme.com', async () => ({ answers: [], secure: false }));
   assert.equal(none.findings.find((f) => f.id === 'dns.resolve').status, 'fail');
+  const wwwOnly = await scanDns('acme.com', async (n, t) => ({ answers: n === 'www.acme.com' && t === 'A' ? ['1.2.3.4'] : [], secure: false }));
+  const r = wwwOnly.findings.find((f) => f.id === 'dns.resolve');
+  assert.equal(r.status, 'warn');
+  assert.equal(r.weight, 1);
+  assert.match(r.detail, /only www\.acme\.com/);
 });
 
 test('narrative: a failed volume call is not reported as "no news coverage"', async () => {

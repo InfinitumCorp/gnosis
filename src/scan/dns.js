@@ -54,7 +54,13 @@ export async function scanDns(domain, lookup = tryDns) {
   // AAAA answer says nothing about IPv4.
   const addrs = (a?.answers.length || 0) + (aaaa?.answers.length || 0);
   if (!addrs && (!a || !aaaa)) out.push(unknown('dns.resolve', 'Domain resolves'));
-  else if (!addrs) out.push(finding('dns.resolve', 'Domain resolves', 'fail', 'No A or AAAA record was found for the apex domain.', 'Publish an A/AAAA record (or confirm the domain is spelled correctly).', 3));
+  else if (!addrs) {
+    // A site served only on www is reachable, just not at the bare name people also type.
+    const [wa, wq] = await Promise.all([lookup(`www.${domain}`, 'A'), lookup(`www.${domain}`, 'AAAA')]);
+    out.push((wa?.answers.length || wq?.answers.length)
+      ? finding('dns.resolve', 'Domain resolves', 'warn', `${domain} has no address of its own; only www.${domain} does, so visitors who type ${domain} get an error.`, `Point ${domain} at the site (A/AAAA or ALIAS record) and redirect it to www.${domain}.`, 1)
+      : finding('dns.resolve', 'Domain resolves', 'fail', 'No A or AAAA record was found for the apex domain.', 'Publish an A/AAAA record (or confirm the domain is spelled correctly).', 3));
+  }
   else out.push(finding('dns.resolve', 'Domain resolves', 'pass', `${a?.answers.length || 0} IPv4 and ${aaaa?.answers.length || 0} IPv6 address(es).`, null, 1));
 
   if (aaaa) out.push(finding('dns.ipv6', 'IPv6 reachable', aaaa.answers.length ? 'pass' : 'info',
