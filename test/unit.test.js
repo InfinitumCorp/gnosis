@@ -584,3 +584,12 @@ test('caaFromSystem: tag read from the key, empty issue value kept as issue', as
   assert.deepEqual(caaFromSystem({ critical: 128, iodef: 'mailto:a@b.c' }), { tag: 'iodef', value: 'mailto:a@b.c' });
   assert.deepEqual(caaFromSystem({ critical: 0, contactemail: 'a@b.c' }), { tag: 'contactemail', value: 'a@b.c' });
 });
+
+test('certErrorText: OpenSSL verification codes in plain words', async () => {
+  const { certErrorText } = await import('../src/scan/web.js');
+  assert.equal(certErrorText('CERT_HAS_EXPIRED'), 'the certificate has expired');
+  assert.equal(certErrorText('ERR_TLS_CERT_ALTNAME_INVALID'), 'the certificate does not cover this hostname');
+  assert.equal(certErrorText('UNABLE_TO_VERIFY_LEAF_SIGNATURE'), 'the server does not send its intermediate certificate');
+  assert.equal(certErrorText('SOME_NEW_CODE'), 'SOME_NEW_CODE');
+  assert.equal(certErrorText(null), 'unknown reason');
+});

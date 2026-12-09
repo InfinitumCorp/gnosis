@@ -39,6 +39,21 @@ export function tlsReason(e) {
   return '';
 }
 
+// Plain words for the certificate verification codes Node reports (OpenSSL codes are unreadable in a report).
+const CERT_ERRORS = {
+  CERT_HAS_EXPIRED: 'the certificate has expired',
+  CERT_NOT_YET_VALID: 'the certificate is not valid yet',
+  ERR_TLS_CERT_ALTNAME_INVALID: 'the certificate does not cover this hostname',
+  DEPTH_ZERO_SELF_SIGNED_CERT: 'the certificate is self-signed',
+  SELF_SIGNED_CERT_IN_CHAIN: 'the certificate chains to an untrusted root',
+  UNABLE_TO_GET_ISSUER_CERT: 'the issuing certificate authority is not trusted',
+  UNABLE_TO_GET_ISSUER_CERT_LOCALLY: 'the issuing certificate authority is not trusted',
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'the server does not send its intermediate certificate',
+  CERT_REVOKED: 'the certificate has been revoked',
+  CERT_SIGNATURE_FAILURE: 'the certificate signature is invalid',
+};
+export const certErrorText = (code) => CERT_ERRORS[code] || (code ? String(code) : 'unknown reason');
+
 export async function certInfo(host, port = 443) {
   try { return await certInfoOnce(host, port, {}); } catch (e) {
     if (!isProtocolError(e)) throw e;
@@ -251,7 +266,7 @@ export async function scanWeb(domain) {
   } else {
     facts.tls = cert;
     const days = cert.validTo ? Math.floor((Date.parse(cert.validTo) - Date.now()) / 86400000) : null;
-    if (!cert.authorized) out.push(finding('web.tls', 'HTTPS certificate', 'fail', `The certificate is not trusted (${cert.authError}).`, 'Install a certificate from a public CA that covers this hostname.', 3));
+    if (!cert.authorized) out.push(finding('web.tls', 'HTTPS certificate', 'fail', `The certificate is not trusted (${certErrorText(cert.authError)}).`, 'Install a certificate from a public CA that covers this hostname.', 3));
     else if (days !== null && days < 14) out.push(finding('web.tls', 'HTTPS certificate', 'warn', `Trusted, but it expires in ${days} day(s).`, 'Renew now and automate renewal.', 3));
     else out.push(finding('web.tls', 'HTTPS certificate', 'pass', `Trusted certificate from ${cert.issuer || 'a public CA'}${days === null ? '' : `, valid for ${days} more days`}.`, null, 3));
     if (cert.protocol && /TLSv1(\.1)?$/.test(cert.protocol)) out.push(finding('web.tlsver', 'Modern TLS', 'fail', `Negotiated ${cert.protocol}, which is deprecated.`, 'Disable TLS 1.0 and 1.1.', 2));
