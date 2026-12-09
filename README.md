@@ -26,7 +26,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   `/.well-known/security.txt` (on `www.<domain>` when the bare name has no address). TLS 1.0/1.1-only
   servers are detected (a version-mismatch handshake is retried with legacy versions). Every hop is checked against private address space (SSRF guard); the TLS
   connection and every website request re-check the address they dial (DNS-rebinding guard). Headers count only when they protect: CSP needs
-  `default-src` or `script-src`, `X-Content-Type-Options` must be `nosniff`, framing needs
+  `default-src` or `script-src` without a bare `'unsafe-inline'` (a nonce, hash or `'strict-dynamic'` is fine), `X-Content-Type-Options` must be `nosniff`, `Referrer-Policy` must not be `unsafe-url` or `no-referrer-when-downgrade`, framing needs
   `X-Frame-Options: DENY|SAMEORIGIN` or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
   CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only).
   `security.txt` counts only with a `Contact:` line; an HTML page at that path (soft 404) does not.

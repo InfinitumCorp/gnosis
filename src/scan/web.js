@@ -159,6 +159,21 @@ export function referrerPolicyLeaks(v) {
   return last === 'unsafe-url' || last === 'no-referrer-when-downgrade' ? last : null;
 }
 
+// Does the CSP still let injected inline scripts run? A policy blocks them when its script-src (else
+// default-src) lacks 'unsafe-inline', or has a nonce/hash or 'strict-dynamic' (which make browsers ignore
+// 'unsafe-inline'). Every policy is enforced, so one blocking policy is enough.
+export function cspAllowsInlineScripts(v) {
+  const blocks = (policy) => {
+    const dirs = policy.split(';').map((d) => d.trim().split(/\s+/)).filter((d) => d[0]);
+    const find = (n) => dirs.find((d) => d[0].toLowerCase() === n);
+    const d = find('script-src') || find('default-src');
+    if (!d) return false;
+    const src = d.slice(1).map((x) => x.toLowerCase());
+    return !src.includes("'unsafe-inline'") || src.some((x) => /^'(nonce-|sha(256|384|512)-)/.test(x) || x === "'strict-dynamic'");
+  };
+  return !String(v || '').split(',').some(blocks);
+}
+
 // Clickjacking protection: X-Frame-Options DENY or SAMEORIGIN (browsers ignore ALLOW-FROM and anything
 // else), or a CSP frame-ancestors directive that is not a bare wildcard.
 // When CSP has frame-ancestors, browsers use it and ignore X-Frame-Options.
@@ -263,6 +278,10 @@ export async function scanWeb(domain) {
         }
         if (name === 'content-security-policy' && v && !cspRestrictsScripts(v)) {
           out.push(finding(`web.h.${name}`, label, 'warn', 'A CSP is sent, but it has no default-src or script-src, so injected scripts still run.', "Add script-src (or default-src) to the policy, e.g. default-src 'self'.", w));
+          continue;
+        }
+        if (name === 'content-security-policy' && v && cspAllowsInlineScripts(v)) {
+          out.push(finding(`web.h.${name}`, label, 'warn', "The CSP allows 'unsafe-inline' scripts without a nonce or hash, so injected inline scripts still run.", "Replace 'unsafe-inline' in script-src with nonces or hashes.", w));
           continue;
         }
         if (name === 'x-content-type-options' && v && !/(^|,)\s*nosniff\s*(,|$)/i.test(v)) {

@@ -487,3 +487,16 @@ test('summarizeCt ignores e-mail SANs from S/MIME certificates', () => {
   assert.deepEqual(s.sample, ['mail.example.com']);
   assert.deepEqual(s.risky, []);
 });
+
+test("cspAllowsInlineScripts: 'unsafe-inline' without nonce/hash/strict-dynamic lets inline scripts run", async () => {
+  const { cspAllowsInlineScripts } = await import('../src/scan/web.js');
+  assert.equal(cspAllowsInlineScripts("default-src 'self'"), false);
+  assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline'"), true);
+  assert.equal(cspAllowsInlineScripts("default-src 'self' 'unsafe-inline'"), true);
+  assert.equal(cspAllowsInlineScripts("default-src 'self' 'unsafe-inline'; script-src 'self'"), false);
+  assert.equal(cspAllowsInlineScripts("script-src 'unsafe-inline' 'nonce-abc123'"), false);
+  assert.equal(cspAllowsInlineScripts("script-src 'unsafe-inline' 'sha256-xyz='"), false);
+  assert.equal(cspAllowsInlineScripts("script-src 'unsafe-inline' 'strict-dynamic' https:"), false);
+  assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline', script-src 'self'"), false);
+  assert.equal(cspAllowsInlineScripts("SCRIPT-SRC 'self' 'UNSAFE-INLINE'"), true);
+});
