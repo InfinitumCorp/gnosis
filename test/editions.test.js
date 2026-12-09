@@ -86,6 +86,7 @@ test('sign-in check asks the Cumulus://ID userinfo endpoint and rejects junk', a
 
 test('DNS-over-HTTPS answers parse for every record type', () => {
   assert.equal(parseAnswer('TXT', '"v=spf1 include:a" " -all"'), 'v=spf1 include:a -all');
+  assert.equal(parseAnswer('TXT', 'note="quoted" text'), 'note="quoted" text'); // Google DoH: bare text
   assert.deepEqual(parseAnswer('MX', '10 route1.mx.cloudflare.net.'), { priority: 10, exchange: 'route1.mx.cloudflare.net' });
   assert.equal(parseAnswer('NS', 'cecelia.ns.cloudflare.com.'), 'cecelia.ns.cloudflare.com');
   assert.deepEqual(parseAnswer('CAA', '0 issue "letsencrypt.org"'), { tag: 'issue', value: 'letsencrypt.org' });

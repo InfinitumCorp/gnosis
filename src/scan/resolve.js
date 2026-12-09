@@ -13,8 +13,12 @@ const sys = new Resolver({ timeout: 4000, tries: 2 });
 
 export class LookupError extends Error {}
 
+// Cloudflare returns TXT in presentation form ("part1" "part2"); Google returns the bare text, which may
+// itself contain quotes, so only data that starts and ends with a quote is split into strings.
 const unquote = (s) => {
-  const parts = String(s).match(/"((?:[^"\\]|\\.)*)"/g);
+  const str = String(s).trim();
+  if (!(str.length >= 2 && str.startsWith('"') && str.endsWith('"'))) return String(s);
+  const parts = str.match(/"((?:[^"\\]|\\.)*)"/g);
   return parts ? parts.map((p) => p.slice(1, -1).replace(/\\(.)/g, '$1')).join('') : String(s);
 };
 
