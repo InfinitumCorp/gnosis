@@ -575,3 +575,12 @@ test('scanEmail SPF: a broken include is a fail (mocked DoH)', async () => {
     if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
   }
 });
+
+test('caaFromSystem: tag read from the key, empty issue value kept as issue', async () => {
+  const { caaFromSystem } = await import('../src/scan/resolve.js');
+  assert.deepEqual(caaFromSystem({ critical: 0, type: 'CAA', issue: 'letsencrypt.org' }), { tag: 'issue', value: 'letsencrypt.org' });
+  assert.deepEqual(caaFromSystem({ critical: 0, issue: '' }), { tag: 'issue', value: '' });
+  assert.deepEqual(caaFromSystem({ critical: 0, issuewild: ';' }), { tag: 'issuewild', value: ';' });
+  assert.deepEqual(caaFromSystem({ critical: 128, iodef: 'mailto:a@b.c' }), { tag: 'iodef', value: 'mailto:a@b.c' });
+  assert.deepEqual(caaFromSystem({ critical: 0, contactemail: 'a@b.c' }), { tag: 'contactemail', value: 'a@b.c' });
+});

@@ -53,6 +53,13 @@ async function viaDoh(name, type, timeoutMs) {
   throw lastErr;
 }
 
+// Node's resolveCaa gives { critical, type: 'CAA', <tag>: value }. The tag is read from the key, not from a truthy
+// value: 'issue ""' (empty value, no CA may issue) must stay an issue record, not become iodef.
+export function caaFromSystem(c) {
+  const tag = Object.keys(c || {}).find((k) => k !== 'critical' && k !== 'type');
+  return tag ? { tag: tag.toLowerCase(), value: String(c[tag] ?? '') } : { tag: '', value: '' };
+}
+
 async function viaSystem(name, type) {
   try {
     switch (type) {
@@ -61,7 +68,7 @@ async function viaSystem(name, type) {
       case 'NS': return { answers: await sys.resolveNs(name) };
       case 'MX': return { answers: (await sys.resolveMx(name)).map((m) => ({ priority: m.priority, exchange: m.exchange })) };
       case 'TXT': return { answers: (await sys.resolveTxt(name)).map((p) => p.join('')) };
-      case 'CAA': return { answers: (await sys.resolveCaa(name)).map((c) => ({ tag: c.issue ? 'issue' : c.issuewild ? 'issuewild' : 'iodef', value: c.issue || c.issuewild || c.iodef || '' })) };
+      case 'CAA': return { answers: (await sys.resolveCaa(name)).map(caaFromSystem) };
       default: throw new Error(`unsupported type ${type}`);
     }
   } catch (e) {
