@@ -9,7 +9,9 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - `npm test` - unit tests (no network; AI providers are mocked).
 - `npm run scan -- example.com` - one scan from the command line (needs network). Input may be a URL or an
   internationalized name (`münchen.de` is scanned as `xn--mnchen-3ya.de`); bad input, or a name with no
-  DNS records at all (typo, lapsed domain), is refused (HTTP 400; CLI exit code 2).
+  DNS records at all (typo, lapsed domain), is refused (HTTP 400; CLI exit code 2), as are IP addresses and
+  special-use names (`.local`, `.internal`, `.arpa`, `.onion`, `.alt`, ...). The API answers `GET` only
+  (`HEAD` is refused on `/api/scan` and `/api/seal` so it cannot start a scan).
 - `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
 - Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
   `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log, no analytics, no public seals).
@@ -26,9 +28,10 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   `default-src` or `script-src`, `X-Content-Type-Options` must be `nosniff`, framing needs
   `X-Frame-Options: DENY|SAMEORIGIN` or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
   CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only).
+  `security.txt` counts only with a `Contact:` line; an HTML page at that path (soft 404) does not.
 - AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
-- Narrative: the GDELT news index. AI summary: the configured LLM providers (below).
+- Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage"). AI summary: the configured LLM providers (below).
 - `GNOSIS_OFFLINE=1` skips CT, GDELT and AI and uses only the system resolver for DNS.
 
 
