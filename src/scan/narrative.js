@@ -30,6 +30,7 @@ export function gdelt(url, timeoutMs = 15000) {
 }
 const NEWS_CACHE_MS = 6 * 3600 * 1000;
 const PARTIAL_CACHE_MS = 10 * 60 * 1000;
+const NARRATIVE_MS = 70000; // whole news lookup
 const newsCache = new Map();
 
 export const RISK_TERMS = [
@@ -89,9 +90,16 @@ export async function scanNarrative(domain, name) {
   } else {
     // Sequential through the shared queue; settle each so one failure does not lose the others.
     const settle = (p) => p.then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }));
-    arts = await settle(withTimeout(gdelt(`${base}&mode=artlist&maxrecords=75&sort=datedesc`), 40000, 'news articles'));
-    vol = await settle(withTimeout(gdelt(`${base}&mode=timelinevolraw`), 40000, 'news volume'));
-    tone = await settle(withTimeout(gdelt(`${base}&mode=timelinetone`), 40000, 'news tone'));
+    // One time budget for all three calls (3 x 40 s would outlast the platform's 120 s request limit).
+    // A call that would start with under 3 s left is skipped rather than queued at GDELT for nothing.
+    const deadline = Date.now() + NARRATIVE_MS;
+    const call = (url, label) => {
+      const left = Math.min(40000, deadline - Date.now());
+      return settle(left < 3000 ? Promise.reject(new Error(`${label} timed out`)) : withTimeout(gdelt(url), left, label));
+    };
+    arts = await call(`${base}&mode=artlist&maxrecords=75&sort=datedesc`, 'news articles');
+    vol = await call(`${base}&mode=timelinevolraw`, 'news volume');
+    tone = await call(`${base}&mode=timelinetone`, 'news tone');
     if ([vol, tone, arts].some((x) => x.status === 'fulfilled')) {
       // A result with a failed part is kept briefly only, so one timeout does not hide data for six hours.
       if (newsCache.size >= 1000) newsCache.delete(newsCache.keys().next().value);

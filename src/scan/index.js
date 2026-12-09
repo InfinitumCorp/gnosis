@@ -1,5 +1,5 @@
 // One {GNOSIS} exposure scan: "know yourself" (cyber exposure) + "know the enemy" (narrative exposure).
-import { normalizeDomain } from './util.js';
+import { normalizeDomain, withTimeout } from './util.js';
 import { scanDns } from './dns.js';
 import { scanEmail } from './email.js';
 import { scanWeb } from './web.js';
@@ -10,8 +10,12 @@ import { pillarScore, grade, overall, priorities } from './score.js';
 
 export const SCAN_VERSION = '0.1.0';
 
-const settle = async (label, p) => {
-  try { return await p; } catch (e) { return { findings: [{ id: `${label}.error`, title: label, status: 'info', detail: `This check could not run (${e.message}).`, fix: null, weight: 0 }], facts: null }; }
+// No section may hold the scan longer than this. With the AI summary deadline (30 s by default) after it,
+// a scan stays under the 120 s serverless request limit. Sections have tighter budgets of their own.
+const SECTION_MS = 80000;
+
+export const settle = async (label, p, ms = SECTION_MS) => {
+  try { return await withTimeout(p, ms, label); } catch (e) { return { findings: [{ id: `${label}.error`, title: label, status: 'info', detail: `This check could not run (${e.message}).`, fix: null, weight: 0 }], facts: null }; }
 };
 
 const skipped = (id, title) => ({ findings: [{ id, title, status: 'info', detail: 'Skipped: this deployment runs without third-party data sources.', fix: null, weight: 0 }], facts: null });

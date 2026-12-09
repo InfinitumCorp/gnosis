@@ -100,3 +100,13 @@ test('securityTxtStatus needs Contact and flags a past Expires (RFC 9116)', asyn
   assert.equal(securityTxtStatus('<html>hello</html>', now), 'missing');
   assert.equal(securityTxtStatus(null, now), 'missing');
 });
+
+test('a hung scan section is cut off and reported, not left holding the request', async () => {
+  const { settle } = await import('../src/scan/index.js');
+  const t = Date.now();
+  const r = await settle('narrative', new Promise(() => {}), 20);
+  assert.ok(Date.now() - t < 1000);
+  assert.equal(r.findings[0].id, 'narrative.error');
+  assert.match(r.findings[0].detail, /timed out/);
+  assert.deepEqual(await settle('dns', Promise.resolve({ findings: [], facts: 1 })), { findings: [], facts: 1 });
+});
