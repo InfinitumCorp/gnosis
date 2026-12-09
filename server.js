@@ -54,6 +54,7 @@ const SECURITY_HEADERS = {
 // --- small in-memory rate limit and scan cache (single instance; swap for KV/Redis when scaled out) ---
 const cache = new Map(); // key -> { at, scan }
 const CACHE_MS = 10 * 60 * 1000;
+const inflight = new Map(); // key -> Promise<scan> for scans still running
 const hits = new Map();
 const MAX_TRACKED = 10000; // bound memory: one map entry per client IP / cached scan
 let lastSweep = 0;
@@ -153,8 +154,15 @@ export async function handle(req, res) {
         return send(res, 200, { ...hit.scan, cached: true });
       }
       if (!allow(clientIp(req))) return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' });
-      const scan = await runScan(domain, { name, external: EDITION.externalSources, edition: EDITION.id });
-      cache.set(key, { at: Date.now(), scan });
+      // Identical scans already running are shared rather than started again (each one queues GDELT calls).
+      let job = inflight.get(key);
+      if (!job) {
+        job = runScan(domain, { name, external: EDITION.externalSources, edition: EDITION.id })
+          .then((s) => { cache.set(key, { at: Date.now(), scan: s }); return s; })
+          .finally(() => inflight.delete(key));
+        inflight.set(key, job);
+      }
+      const scan = await job;
       if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan', domain, sub: who?.sub || null, ip: clientIp(req), grade: scan.overall.grade });
       return send(res, 200, scan);
     }
