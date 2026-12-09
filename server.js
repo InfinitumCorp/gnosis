@@ -52,14 +52,26 @@ const SECURITY_HEADERS = {
 };
 
 // --- small in-memory rate limit and scan cache (single instance; swap for KV/Redis when scaled out) ---
+const cache = new Map(); // key -> { at, scan }
+const CACHE_MS = 10 * 60 * 1000;
 const hits = new Map();
+const MAX_TRACKED = 10000; // bound memory: one map entry per client IP / cached scan
+let lastSweep = 0;
+function sweep(now) {
+  if (now - lastSweep < 60000 && hits.size < MAX_TRACKED && cache.size < MAX_TRACKED) return;
+  lastSweep = now;
+  for (const [ip, list] of hits) if (!list.some((t) => now - t < 3600000)) hits.delete(ip);
+  for (const [k, v] of cache) if (now - v.at >= CACHE_MS) cache.delete(k);
+  // Still over the cap after dropping expired entries: drop the oldest (Map keeps insertion order).
+  for (const m of [hits, cache]) for (const k of m.keys()) { if (m.size < MAX_TRACKED) break; m.delete(k); }
+}
+export const _sizesForTests = () => ({ hits: hits.size, cache: cache.size });
 export function allow(ip, limit = Number(process.env.GNOSIS_SCANS_PER_HOUR || 12), now = Date.now()) {
+  sweep(now);
   const list = (hits.get(ip) || []).filter((t) => now - t < 3600000);
   if (list.length >= limit) { hits.set(ip, list); return false; }
   list.push(now); hits.set(ip, list); return true;
 }
-const cache = new Map(); // key -> { at, scan }
-const CACHE_MS = 10 * 60 * 1000;
 
 function send(res, status, body, headers = {}) {
   const isBuf = Buffer.isBuffer(body);
@@ -97,7 +109,9 @@ async function serveStatic(res, path) {
 const clientIp = (req) => (req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').toString().split(',')[0].trim();
 
 export async function handle(req, res) {
-  const url = new URL(req.url, 'http://local');
+  let url;
+  // An absolute-form target like "http://[bad" makes URL() throw; unhandled, that would crash the process.
+  try { url = new URL(req.url, 'http://local'); } catch { return send(res, 400, { error: 'Bad request' }); }
   const p = url.pathname;
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' });
 
