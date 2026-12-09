@@ -136,6 +136,8 @@ export async function scanEmail(domain) {
   const dmarcTag = inherited && dmarcTags?.sp ? 'sp' : 'p';
   const dmarcRejectsAll = Boolean(dmarcTags) && String(dmarcTags[dmarcTag] || '').toLowerCase() === 'reject' && dmarcPct(dmarcTags.pct) === 100;
   const mtaSts = stsTxt ? stsTxt.find((r) => /^v=STSv1\b/i.test(r)) || null : undefined;
+  // RFC 8461 3.1: more than one STSv1 record means senders assume no MTA-STS policy at all.
+  const stsCount = stsTxt ? stsTxt.filter((r) => /^v=STSv1\b/i.test(r)).length : 0;
   const tlsRpt = rptTxt ? rptTxt.find((r) => /^v=TLSRPTv1\b/i.test(r)) || null : undefined;
 
   if (!spfRecords) {
@@ -187,7 +189,9 @@ export async function scanEmail(domain) {
   }
 
   if (sendsMail && mtaSts !== undefined && tlsRpt !== undefined) {
-    out.push(mtaSts
+    out.push(stsCount > 1
+      ? finding('mail.mtasts', 'Encrypted mail delivery (MTA-STS)', 'warn', 'More than one MTA-STS TXT record: senders ignore MTA-STS entirely, so mail can be downgraded to plaintext.', 'Keep a single v=STSv1 record at _mta-sts.', 1)
+      : mtaSts
       ? finding('mail.mtasts', 'Encrypted mail delivery (MTA-STS)', 'pass', 'MTA-STS is published, so senders must use TLS to reach you.', null, 1)
       : finding('mail.mtasts', 'Encrypted mail delivery (MTA-STS)', 'warn', 'No MTA-STS policy: mail to you can be downgraded to plaintext in transit.', 'Publish an MTA-STS policy and the _mta-sts TXT record.', 1));
     out.push(tlsRpt
