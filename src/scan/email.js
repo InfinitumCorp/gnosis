@@ -1,6 +1,6 @@
 // Email impersonation defense: can someone send mail that looks like it came from this domain?
 import { tryDns } from './resolve.js';
-import { finding } from './util.js';
+import { finding, withTimeout } from './util.js';
 
 // null = lookup failed (unknown), [] = no records.
 const txt = async (name) => { const r = await tryDns(name, 'TXT'); return r ? r.answers : null; };
@@ -53,6 +53,38 @@ export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
     rec = next[0];
   }
   return { verdict: spfVerdict(rec), via };
+}
+
+// DNS-querying terms in an SPF evaluation (RFC 7208 4.6.4): include, a, mx, ptr, exists and redirect,
+// counted through nested includes. Receivers stop at 10 and treat SPF as a permanent error.
+// Returns the count (stops counting once past `limit`), or null when a lookup failed or the query
+// budget ran out (unknown). Each include/redirect term counts before it is followed, so loops end.
+export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 25 } = {}) {
+  let count = 0, queries = 0;
+  const walk = async (rec) => {
+    const terms = rec.trim().split(/\s+/).slice(1);
+    const hasAll = terms.some((t) => /^[+\-~?]?all$/i.test(t));
+    const targets = [];
+    for (const t of terms) {
+      const inc = t.match(/^[+\-~?]?include:(.+)$/i);
+      const red = t.match(/^redirect=(.+)$/i);
+      if (inc) { count++; targets.push(inc[1]); }
+      else if (red && !hasAll) { count++; targets.push(red[1]); }
+      else if (/^[+\-~?]?(a|mx|ptr)([:/]|$)/i.test(t) || /^[+\-~?]?exists:/i.test(t)) count++;
+    }
+    for (const raw of targets) {
+      if (count > limit) return;
+      const name = raw.trim().toLowerCase().replace(/\.$/, '');
+      if (name.includes('%') || !/^[a-z0-9_.-]+$/.test(name)) continue; // macros cannot be expanded here
+      if (++queries > maxQueries) throw new Error('budget');
+      const recs = await lookupTxt(name);
+      if (!recs) throw new Error('lookup failed');
+      const next = recs.filter((r) => /^v=spf1\b/i.test(r));
+      if (next.length === 1) await walk(next[0]);
+    }
+  };
+  try { await walk(spf); } catch { return null; }
+  return count;
 }
 
 // Classify MX answers. A null MX (RFC 7505, exchange ".") means the domain accepts no mail,
@@ -111,8 +143,13 @@ export async function scanEmail(domain) {
   } else if (spfRecords.length > 1) {
     out.push(finding('mail.spf', 'Sender policy (SPF)', 'fail', 'More than one SPF record: receivers treat this as a permanent error and SPF stops protecting you.', 'Merge them into a single v=spf1 record.', 2));
   } else {
-    const r = await resolveSpfVerdict(spf, txt);
-    const v = r ? r.verdict : 'unknown';
+    // The lookup count is best effort: time-boxed, and an unknown count never changes the verdict.
+    const [r, lookups] = await Promise.all([
+      resolveSpfVerdict(spf, txt),
+      spf ? withTimeout(spfLookupCount(spf, txt), 8000, 'SPF lookups').catch(() => null) : null,
+    ]);
+    let v = r ? r.verdict : 'unknown';
+    if (lookups > 10 && v !== 'missing' && v !== 'unknown') v = 'toomany';
     const via = r?.via ? ` (via redirect to ${r.via})` : '';
     const map = {
       unknown: ['info', 'SPF redirects to another domain whose record could not be looked up right now.', null, 0],
@@ -120,6 +157,7 @@ export async function scanEmail(domain) {
       missing: dmarcRejectsAll
         ? ['warn', `No SPF record. DMARC ${dmarcTag}=reject${from} still stops forged mail at receivers that check it, but some filters rely on SPF alone.`, 'Publish v=spf1 with your real senders and -all (just v=spf1 -all if this domain sends no mail).', 2]
         : ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing).', 2],
+      toomany: ['fail', `SPF needs more than 10 DNS lookups through its includes, so receivers treat it as a permanent error and it protects nothing.`, 'Remove unused include: entries or flatten the record to 10 lookups or fewer.', 2],
       open: ['fail', `SPF ends in +all${via}, which authorizes every server on the internet.`, 'Replace +all with -all.', 2],
       neutral: ['warn', `SPF exists but does not tell receivers to reject other senders${via}.`, 'End the record with -all or ~all.', 2],
       soft: ['pass', `SPF soft-fails unknown senders (~all)${via}.`, null, 2],

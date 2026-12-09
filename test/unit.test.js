@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeDomain, isPublicAddress } from '../src/scan/util.js';
-import { spfVerdict, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc } from '../src/scan/email.js';
+import { spfVerdict, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, spfLookupCount } from '../src/scan/email.js';
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
@@ -235,4 +235,24 @@ test('NS for a subdomain that is not its own zone comes from the parent zone', a
   assert.deepEqual(await findUp('shop.acme.com', 'NS', lookup), { answers: zone['acme.com'], at: 'acme.com' });
   assert.deepEqual(await findUp('acme.com', 'NS', lookup), { answers: zone['acme.com'], at: 'acme.com' });
   assert.equal(await findUp('shop.acme.com', 'A', lookup), null);
+});
+
+test('spfLookupCount follows includes and stops loops (RFC 7208 4.6.4)', async () => {
+  const zone = {
+    'a.net': ['v=spf1 include:b.net mx a ~all'],
+    'b.net': ['v=spf1 ip4:1.2.3.4 exists:x.b.net -all'],
+    'loop.net': ['v=spf1 include:loop.net -all'],
+    'r.net': ['v=spf1 redirect=a.net'],
+  };
+  const look = async (n) => zone[n] || [];
+  assert.equal(await spfLookupCount('v=spf1 ip4:1.1.1.1 -all', look), 0);
+  assert.equal(await spfLookupCount('v=spf1 include:a.net -all', look), 5); // a.net, b.net, mx, a, exists
+  assert.equal(await spfLookupCount('v=spf1 redirect=r.net', look), 6);     // r.net, a.net, then b.net, mx, a, exists
+  assert.equal(await spfLookupCount('v=spf1 a:x.com redirect=r.net -all', look), 1, 'redirect ignored with all');
+  assert.ok(await spfLookupCount('v=spf1 include:loop.net -all', look) > 10, 'loop counted past the limit and stopped');
+  assert.equal(await spfLookupCount('v=spf1 include:a.net -all', async () => null), null, 'lookup failure = unknown');
+  const wide = 'v=spf1 ' + Array.from({ length: 9 }, (_, i) => `include:w${i}.net`).join(' ') + ' -all';
+  const deep = async (n) => [`v=spf1 include:${n}.x -all`];
+  assert.equal(await spfLookupCount(wide, deep, { maxQueries: 3, limit: 1000 }), null, 'query budget = unknown');
+  assert.equal(await spfLookupCount('v=spf1 include:%{d}.x.net -all', look), 1, 'macros counted, not followed');
 });
