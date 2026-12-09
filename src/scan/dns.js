@@ -43,12 +43,15 @@ export function caaPolicy(answers) {
   return { restricts: issue.length > 0, issuers, wildOnly: !issue.length && answers.some((r) => r.tag === 'issuewild') };
 }
 
-export async function scanDns(domain) {
+export async function scanDns(domain, lookup = tryDns) {
   const out = [];
-  const [a, aaaa, ns, caa] = await Promise.all([tryDns(domain, 'A'), tryDns(domain, 'AAAA'), findUp(domain, 'NS'), findCaa(domain)]);
+  const [a, aaaa, ns, caa] = await Promise.all([lookup(domain, 'A'), lookup(domain, 'AAAA'), findUp(domain, 'NS', lookup), findCaa(domain, lookup)]);
 
-  if (!a && !aaaa) out.push(unknown('dns.resolve', 'Domain resolves'));
-  else if (!(a?.answers.length) && !(aaaa?.answers.length)) out.push(finding('dns.resolve', 'Domain resolves', 'fail', 'No A or AAAA record was found for the apex domain.', 'Publish an A/AAAA record (or confirm the domain is spelled correctly).', 3));
+  // No address found is a failure only when both lookups answered: a failed A lookup next to an empty
+  // AAAA answer says nothing about IPv4.
+  const addrs = (a?.answers.length || 0) + (aaaa?.answers.length || 0);
+  if (!addrs && (!a || !aaaa)) out.push(unknown('dns.resolve', 'Domain resolves'));
+  else if (!addrs) out.push(finding('dns.resolve', 'Domain resolves', 'fail', 'No A or AAAA record was found for the apex domain.', 'Publish an A/AAAA record (or confirm the domain is spelled correctly).', 3));
   else out.push(finding('dns.resolve', 'Domain resolves', 'pass', `${a?.answers.length || 0} IPv4 and ${aaaa?.answers.length || 0} IPv6 address(es).`, null, 1));
 
   if (aaaa) out.push(finding('dns.ipv6', 'IPv6 reachable', aaaa.answers.length ? 'pass' : 'info',
@@ -74,7 +77,7 @@ export async function scanDns(domain) {
       : finding('dns.caa', 'Certificate issuance locked (CAA)', 'warn', 'No CAA record: any public certificate authority may issue certificates for this domain.', 'Add a CAA record naming only the certificate authorities you use.', 1));
   }
 
-  const dnssec = a?.secure ?? null;
+  const dnssec = a?.secure ?? aaaa?.secure ?? null; // the AD bit of either answer (A may have failed)
   out.push(dnssec === null
     ? finding('dns.dnssec', 'DNSSEC signed', 'info', 'DNSSEC status could not be checked right now.', null, 0)
     : dnssec

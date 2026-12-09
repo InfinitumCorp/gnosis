@@ -337,3 +337,14 @@ test('domainExists: false only when every lookup answered empty', async () => {
   assert.equal(await domainExists('docs.acme.com', async (n, t) => ({ answers: t === 'NS' && n === 'acme.com' ? ['ns1.acme.com'] : [] })), true);
   assert.equal(await domainExists('acme.com', async (n, t) => ({ answers: t === 'A' ? ['1.2.3.4'] : [] })), true);
 });
+
+test('scanDns: a failed A lookup beside an empty AAAA is unknown, not "no address"; DNSSEC read from AAAA too', async () => {
+  const { scanDns } = await import('../src/scan/dns.js');
+  const lookup = async (n, t) => (t === 'A' ? null : t === 'NS' ? { answers: ['a.ns', 'b.ns'], secure: true } : { answers: [], secure: true });
+  const { findings } = await scanDns('acme.com', lookup);
+  const by = Object.fromEntries(findings.map((f) => [f.id, f]));
+  assert.equal(by['dns.resolve'].status, 'info');
+  assert.equal(by['dns.dnssec'].status, 'pass');
+  const none = await scanDns('acme.com', async () => ({ answers: [], secure: false }));
+  assert.equal(none.findings.find((f) => f.id === 'dns.resolve').status, 'fail');
+});
