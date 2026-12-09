@@ -23,6 +23,22 @@ test('a malformed absolute-form request URL gets 400 instead of crashing the ser
   } finally { srv.close(); }
 });
 
+test('405 answers carry Allow; HEAD /api/scan is refused instead of running a scan', async () => {
+  const srv = http.createServer(handle);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const post = await fetch(`http://127.0.0.1:${port}/api/health`, { method: 'POST' });
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.get('allow'), 'GET, HEAD');
+    const head = await fetch(`http://127.0.0.1:${port}/api/scan?domain=example.org`, { method: 'HEAD' });
+    assert.equal(head.status, 405);
+    assert.equal(head.headers.get('allow'), 'GET');
+    const ok = await fetch(`http://127.0.0.1:${port}/api/health`, { method: 'HEAD' });
+    assert.equal(ok.status, 200);
+  } finally { srv.close(); }
+});
+
 test('rate-limit memory stays bounded and expired clients are swept', () => {
   const t0 = 1e12;
   for (let i = 0; i < 10050; i++) allow(`flood-${i}`, 12, t0);

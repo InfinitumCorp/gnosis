@@ -131,7 +131,9 @@ export async function handle(req, res) {
   // An absolute-form target like "http://[bad" makes URL() throw; unhandled, that would crash the process.
   try { url = new URL(req.url, 'http://local'); } catch { return send(res, 400, { error: 'Bad request' }); }
   const p = url.pathname;
-  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' });
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' }, { allow: 'GET, HEAD' });
+  // A HEAD scan would run the whole minute-long scan and use up a rate-limit slot just to drop the body.
+  if (req.method === 'HEAD' && (p === '/api/scan' || p === '/api/seal')) return send(res, 405, { error: 'Method not allowed' }, { allow: 'GET' });
 
   try {
     if (p === '/api/health') return send(res, 200, { ok: true, product: '{GNOSIS}', edition: EDITION.id, sealKey: sealKeys().kid, devSealKey: sealKeys().dev });
