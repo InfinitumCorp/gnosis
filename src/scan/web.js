@@ -183,18 +183,29 @@ export const HEADER_CHECKS = [
 export async function scanWeb(domain) {
   const out = [];
   const facts = { host: domain };
+  // Input is normalized without "www.", so a site that lives only on www (no address on the bare name,
+  // as for gov.au or bund.de) is checked there instead of being skipped.
+  let host = domain;
   try {
     await assertPublicHost(domain);
   } catch (e) {
-    out.push(finding('web.reach', 'Website reachable', 'info', `Website checks skipped: ${e.message}.`, null, 0));
-    return { findings: out, facts };
+    const noAddress = /ENOTFOUND|ENODATA|EAI_NODATA|EAI_NONAME/.test(e.code || '') || e.message === 'no address';
+    const www = `www.${domain}`;
+    let onWww = false;
+    if (noAddress) { try { await assertPublicHost(www); onWww = true; } catch { /* report the original reason */ } }
+    if (!onWww) {
+      out.push(finding('web.reach', 'Website reachable', 'info', `Website checks skipped: ${e.message}.`, null, 0));
+      return { findings: out, facts };
+    }
+    host = facts.host = www;
+    out.push(finding('web.host', 'Website host', 'info', `${domain} has no address of its own, so the website checks ran on ${www}.`, null, 0));
   }
 
   // HTTP -> HTTPS runs alongside everything else. The checks are independent; run one after another,
   // a slow host could push the scan past the platform's 120 s limit. Findings keep their order.
   const upgradeP = (async (out) => {
     try {
-      const r = await httpUpgrade(domain);
+      const r = await httpUpgrade(host);
       out.push(r.upgraded
         ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', `Plain HTTP redirects (${r.status}) to HTTPS.`, null, 1)
         : finding('web.redirect', 'HTTP upgrades to HTTPS', 'warn', `Plain HTTP answered ${r.status} without redirecting to HTTPS.`, 'Redirect every http:// request to https://.', 1));
@@ -204,7 +215,7 @@ export async function scanWeb(domain) {
 
   // TLS certificate
   let cert = null;
-  try { cert = await withTimeout(certInfo(domain), 9000, 'TLS'); } catch (e) { facts.tlsError = e.message; facts.tlsReason = tlsReason(e); }
+  try { cert = await withTimeout(certInfo(host), 9000, 'TLS'); } catch (e) { facts.tlsError = e.message; facts.tlsReason = tlsReason(e); }
   if (!cert) {
     // Say why (refused, timed out, handshake error): a timeout can be transient, a refusal is not.
     const why = facts.tlsReason;
@@ -222,7 +233,7 @@ export async function scanWeb(domain) {
   // Security headers on the home page (follow redirects, but only to public hosts).
   const headersP = !cert ? [] : (async (out) => {
     try {
-      const r = await get(`https://${domain}/`, { redirect: 'follow' });
+      const r = await get(`https://${host}/`, { redirect: 'follow' });
       r.body?.cancel().catch(() => {}); // only the headers are needed
       const h = r.headers;
       facts.status = r.status;
@@ -265,7 +276,7 @@ export async function scanWeb(domain) {
 
   const securityTxtP = !cert ? [] : (async (out) => {
     try {
-      const r = await get(`https://${domain}/.well-known/security.txt`, { redirect: 'follow' });
+      const r = await get(`https://${host}/.well-known/security.txt`, { redirect: 'follow' });
       const body = r.ok ? await readCapped(r, 32768) : (r.body?.cancel().catch(() => {}), '');
       const st = r.ok ? securityTxtStatus(body, Date.now(), r.headers.get('content-type')) : 'missing';
       out.push(st === 'ok'
