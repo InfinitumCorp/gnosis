@@ -500,3 +500,25 @@ test("cspAllowsInlineScripts: 'unsafe-inline' without nonce/hash/strict-dynamic 
   assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline', script-src 'self'"), false);
   assert.equal(cspAllowsInlineScripts("SCRIPT-SRC 'self' 'UNSAFE-INLINE'"), true);
 });
+
+test('scanEmail TLS-RPT: a record without rua= is not "enabled" (mocked DoH)', async () => {
+  const { scanEmail } = await import('../src/scan/email.js');
+  const txt = { '_smtp._tls.norua.test': ['v=TLSRPTv1;'], '_smtp._tls.rua.test': ['v=TLSRPTv1; rua=mailto:tls@rua.test'] };
+  const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
+  process.env.GNOSIS_OFFLINE = '0';
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    const name = u.searchParams.get('name').replace(/\.$/, ''), type = u.searchParams.get('type');
+    const Answer = type === 'MX' ? [{ type: 15, data: `10 mx.${name}.` }] : type === 'TXT' ? (txt[name] || []).map((r) => ({ type: 16, data: `"${r}"` })) : [];
+    return new Response(JSON.stringify({ Status: 0, Answer }), { status: 200 });
+  };
+  try {
+    const rpt = async (d) => (await scanEmail(d)).findings.find((f) => f.id === 'mail.tlsrpt');
+    assert.equal((await rpt('norua.test')).status, 'info');
+    assert.match((await rpt('norua.test')).detail, /no valid rua=/);
+    assert.equal((await rpt('rua.test')).status, 'pass');
+  } finally {
+    globalThis.fetch = realFetch;
+    if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
+  }
+});

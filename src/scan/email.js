@@ -258,7 +258,10 @@ export async function scanEmail(domain) {
       : pol.problem
       ? finding('mail.mtasts', T, 'warn', `The _mta-sts record is published but ${pol.problem}, so senders apply no policy.`, `Serve a valid policy at https://mta-sts.${domain}/.well-known/mta-sts.txt (HTTP 200, valid certificate, no redirect).`, 1)
       : finding('mail.mtasts', T, 'info', `The _mta-sts record is published, but its policy file could not be read from here right now (${pol.unknown}).`, null, 0));
-    out.push(tlsRpt
+    // RFC 8460 3: rua= (mailto: or https:) is required; without it no report can be sent.
+    out.push(tlsRpt && !/(^|;)\s*rua\s*=\s*(mailto|https):/i.test(tlsRpt)
+      ? finding('mail.tlsrpt', 'Mail TLS reporting', 'info', 'A TLS-RPT record is published but has no valid rua= address, so no reports are sent.', 'Add rua=mailto:... to the _smtp._tls record.', 0)
+      : tlsRpt
       ? finding('mail.tlsrpt', 'Mail TLS reporting', 'pass', 'TLS-RPT reports are enabled.', null, 0)
       : finding('mail.tlsrpt', 'Mail TLS reporting', 'info', 'No TLS-RPT record, so delivery failures are invisible.', 'Add _smtp._tls with rua=mailto:...', 0));
   }
