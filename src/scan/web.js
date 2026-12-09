@@ -269,7 +269,7 @@ export async function scanWeb(domain) {
         out.push(finding('web.banner', 'Software version disclosure', 'warn', `Headers reveal ${[facts.server, facts.poweredBy].filter(Boolean).join(' / ')}, which tells attackers what to target.`, 'Remove version numbers from Server and X-Powered-By.', 0.5));
       }
     } catch (e) {
-      out.push(finding('web.headers', 'Security headers', 'info', `The home page could not be read (${e.message}).`, null, 0));
+      out.push(finding('web.headers', 'Security headers', 'info', `The home page could not be read (${e.name === 'TimeoutError' ? 'timed out' : e.message}).`, null, 0));
     }
     return out;
   })([]);
