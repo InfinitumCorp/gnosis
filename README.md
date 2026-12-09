@@ -1,5 +1,20 @@
 # {GNOSIS}
 
+Exposure intelligence by Infinitum Corporation: passive, public checks of a domain's website/TLS, email
+impersonation, DNS and certificate surface ("know yourself") plus narrative exposure ("know the enemy"),
+graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies; Node 20+.
+
+## Run
+- `npm start` - server on `PORT` (default 8787). Configuration: see `.env.example`.
+- `npm test` - unit tests (no network; AI providers are mocked).
+- `npm run scan -- example.com` - one scan from the command line (needs network).
+- `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
+- Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
+  `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log, no analytics, no public seals).
+- Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
+  Rate limit and scan cache are in-memory, per instance.
+
+
 ## Google free AI (Gemini free tier)
 When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-language `aiSummary` written by Google's Gemini API free tier (key from the AI Studio project on theinfinitumcorp@gmail.com; see `.env.example`). Models are chosen automatically ("auto/best"): the model list is fetched and cached ~6 h, ranked by tier, and on 429/403/404/5xx/timeout the next model is tried. With no key, or on any failure, the scan is returned unchanged.
 
