@@ -55,7 +55,7 @@ const CERT_ERRORS = {
 export const certErrorText = (code) => CERT_ERRORS[code] || (code ? String(code) : 'unknown reason');
 
 // Why a page request failed, in a few words: a certificate rejection carries Node's long altnames message.
-export const readFailure = (e) => e?.name === 'TimeoutError' ? 'timed out' : CERT_ERRORS[e?.code] || e?.message || 'unknown error';
+export const readFailure = (e) => e?.name === 'TimeoutError' ? 'timed out' : CERT_ERRORS[e?.code] || tlsReason(e) || e?.message || 'unknown error';
 
 export async function certInfo(host, port = 443) {
   try { return await certInfoOnce(host, port, {}); } catch (e) {

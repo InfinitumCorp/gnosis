@@ -600,4 +600,6 @@ test('readFailure: certificate rejections and timeouts in a few words', async ()
   assert.equal(readFailure(alt), 'the certificate does not cover this hostname');
   assert.equal(readFailure(Object.assign(new Error('x'), { name: 'TimeoutError' })), 'timed out');
   assert.equal(readFailure(new Error('HTTP 403')), 'HTTP 403');
+  assert.equal(readFailure(new Error('Client network socket disconnected before secure TLS connection was established')), 'TLS handshake failed');
+  assert.equal(readFailure(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })), 'connection reset');
 });
