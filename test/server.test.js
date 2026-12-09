@@ -30,3 +30,13 @@ test('rate-limit memory stays bounded and expired clients are swept', () => {
   allow('late', 12, t0 + 3600001 + 60000);
   assert.equal(_sizesForTests().hits, 1);
 });
+
+test('readCapped stops reading an endless body at the cap', async () => {
+  const { readCapped } = await import('../src/scan/web.js');
+  let pulls = 0;
+  const body = new ReadableStream({ pull(c) { pulls++; c.enqueue(new TextEncoder().encode('Contact: x\n'.repeat(100))); } });
+  const text = await readCapped(new Response(body), 5000);
+  assert.equal(text.length, 5000);
+  assert.ok(pulls < 50);
+  assert.equal(await readCapped(new Response('Contact: mailto:a@b.c'), 5000), 'Contact: mailto:a@b.c');
+});

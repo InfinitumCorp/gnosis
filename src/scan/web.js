@@ -34,10 +34,26 @@ async function get(url, { redirect = 'manual' } = {}) {
     await assertPublicHost(u.hostname);
     const r = await fetch(u, { redirect: 'manual', headers: { 'user-agent': UA, accept: 'text/html,*/*' }, signal: AbortSignal.timeout(10000) });
     const loc = r.headers.get('location');
-    if (r.status >= 300 && r.status < 400 && loc) { u = new URL(loc, u); continue; }
+    if (r.status >= 300 && r.status < 400 && loc) { r.body?.cancel().catch(() => {}); u = new URL(loc, u); continue; }
     return r;
   }
   throw new Error('too many redirects');
+}
+
+// Read at most `max` bytes of a response body, then drop the connection (a hostile host could stream forever).
+export async function readCapped(r, max) {
+  if (!r.body) return '';
+  const reader = r.body.getReader();
+  const chunks = [];
+  let n = 0;
+  try {
+    while (n < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value); n += value.length;
+    }
+  } finally { reader.cancel().catch(() => {}); }
+  return Buffer.concat(chunks).subarray(0, max).toString('utf8');
 }
 
 export const HEADER_CHECKS = [
@@ -76,6 +92,7 @@ export async function scanWeb(domain) {
   // HTTP -> HTTPS
   try {
     const r = await get(`http://${domain}/`);
+    r.body?.cancel().catch(() => {});
     const loc = r.headers.get('location') || '';
     out.push(r.status >= 300 && r.status < 400 && loc.startsWith('https://')
       ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', `Plain HTTP redirects (${r.status}) to HTTPS.`, null, 1)
@@ -86,6 +103,7 @@ export async function scanWeb(domain) {
   if (cert) {
     try {
       const r = await get(`https://${domain}/`, { redirect: 'follow' });
+      r.body?.cancel().catch(() => {}); // only the headers are needed
       const h = r.headers;
       facts.status = r.status;
       facts.server = h.get('server') || null;
@@ -117,7 +135,7 @@ export async function scanWeb(domain) {
 
     try {
       const r = await get(`https://${domain}/.well-known/security.txt`, { redirect: 'follow' });
-      const body = r.ok ? (await r.text()).slice(0, 4000) : '';
+      const body = r.ok ? await readCapped(r, 32768) : (r.body?.cancel().catch(() => {}), '');
       out.push(r.ok && /^contact:/im.test(body)
         ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'pass', 'Researchers know where to report problems.', null, 1)
         : finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'No security.txt: people who find a hole in your systems have no safe way to tell you.', 'Publish /.well-known/security.txt with Contact and Expires.', 1));
