@@ -104,6 +104,17 @@ export function parseMtaStsPolicy(body) {
   return { mode, mx: kv.mx, maxAge: Number(kv.max_age) || null };
 }
 
+// Does an MX host match a policy mx: pattern? "*.example.com" covers exactly one extra leftmost label (RFC 8461 4.1).
+export function mxMatchesPolicy(host, patterns) {
+  const h = String(host || '').toLowerCase().replace(/\.$/, '');
+  return (patterns || []).some((p) => {
+    const q = String(p).toLowerCase().replace(/\.$/, '');
+    if (!q.startsWith('*.')) return h === q;
+    const dot = h.indexOf('.');
+    return dot > 0 && h.slice(dot + 1) === q.slice(2);
+  });
+}
+
 // Fetch the policy the way a sending server does (RFC 8461 3.3): HTTPS with a valid certificate,
 // no redirects, 200 only. Returns { policy } | { problem } (the policy is definitely not usable) |
 // { unknown } (a timeout or reset: it may work for senders, it just did not answer us).
@@ -233,6 +244,8 @@ export async function scanEmail(domain) {
       ? finding('mail.mtasts', T, 'warn', 'More than one MTA-STS TXT record: senders ignore MTA-STS entirely, so mail can be downgraded to plaintext.', 'Keep a single v=STSv1 record at _mta-sts.', 1)
       : !mtaSts
       ? finding('mail.mtasts', T, 'warn', 'No MTA-STS policy: mail to you can be downgraded to plaintext in transit.', 'Publish an MTA-STS policy and the _mta-sts TXT record.', 1)
+      : pol.policy?.mode === 'enforce' && mx.some((m) => !mxMatchesPolicy(m.exchange, pol.policy.mx))
+      ? finding('mail.mtasts', T, 'warn', `MTA-STS enforce mode does not list ${mx.filter((m) => !mxMatchesPolicy(m.exchange, pol.policy.mx)).slice(0, 2).map((m) => m.exchange).join(', ')}, so senders that apply it refuse to deliver mail there.`, 'Add every MX host (or a *.domain pattern) as an mx: line in the policy file.', 1)
       : pol.policy?.mode === 'enforce'
       ? finding('mail.mtasts', T, 'pass', 'MTA-STS is published in enforce mode, so senders must use TLS to reach you.', null, 1)
       : pol.policy?.mode === 'testing'

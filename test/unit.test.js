@@ -426,3 +426,14 @@ test('fetchMtaStsPolicy: 200 + valid policy, non-200/redirect/bad cert are probl
   assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail(Object.assign(new Error('timeout'), { name: 'TimeoutError' })) })).unknown, 'timed out');
   assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail({ code: 'ECONNRESET' }) })).unknown, 'connection reset');
 });
+
+test('mxMatchesPolicy: exact names and one-label wildcards (RFC 8461 4.1)', async () => {
+  const { mxMatchesPolicy } = await import('../src/scan/email.js');
+  assert.equal(mxMatchesPolicy('mail.example.com', ['mail.example.com']), true);
+  assert.equal(mxMatchesPolicy('Mail.Example.com.', ['mail.example.com']), true);
+  assert.equal(mxMatchesPolicy('a.mx.example.com', ['*.mx.example.com']), true);
+  assert.equal(mxMatchesPolicy('a.b.mx.example.com', ['*.mx.example.com']), false);
+  assert.equal(mxMatchesPolicy('mx.example.com', ['*.mx.example.com']), false);
+  assert.equal(mxMatchesPolicy('mail.example.com', []), false);
+  assert.equal(mxMatchesPolicy('example-com.mail.protection.outlook.com', ['*.mail.protection.outlook.com']), true);
+});
