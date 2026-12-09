@@ -422,7 +422,7 @@ test('fetchMtaStsPolicy: 200 + valid policy, non-200/redirect/bad cert are probl
   assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(200, '<html>soft 404</html>') })).problem, /not a valid/);
   const fail = (e) => async () => { throw e; };
   assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail(Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' })) })).problem, /invalid certificate/);
-  assert.match((await fetchMtaStsPolicy('a.com', { checkHost: fail(Object.assign(new Error('getaddrinfo ENOTFOUND mta-sts.a.com'), { code: 'ENOTFOUND' })) })).problem, /no address/);
+  assert.match((await fetchMtaStsPolicy('a.com', { checkHost: fail(Object.assign(new Error('getaddrinfo ENOTFOUND mta-sts.a.com'), { code: 'ENOTFOUND' })) })).problem, /^mta-sts\.a\.com, where the policy file must be served, has no address$/);
   assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail(Object.assign(new Error('timeout'), { name: 'TimeoutError' })) })).unknown, 'timed out');
   assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail({ code: 'ECONNRESET' }) })).unknown, 'connection reset');
 });
