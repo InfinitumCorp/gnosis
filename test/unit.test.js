@@ -522,3 +522,8 @@ test('scanEmail TLS-RPT: a record without rua= is not "enabled" (mocked DoH)', a
     if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
   }
 });
+
+test('riskShare: "by default" and the Recall feature are not risk language; real defaults and recalls are', () => {
+  const r = riskShare(['Chrome turns on HTTPS by default', 'Microsoft delays Recall feature', 'Acme defaulted on its bonds', 'Acme recalls 10,000 heaters', 'Acme faces debt default']);
+  assert.deepEqual(r.hits.map((h) => h.term), ['defaulted', 'recalls', 'debt default']);
+});

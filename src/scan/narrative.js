@@ -36,9 +36,11 @@ const newsCache = new Map();
 
 export const RISK_TERMS = [
   'fraud', 'lawsuit', 'sued', 'breach', 'hack', 'hacked', 'leak', 'probe', 'investigation', 'investigated',
-  'short seller', 'short report', 'scandal', 'bankrupt', 'bankruptcy', 'insolvency', 'layoffs', 'recall',
+  'short seller', 'short report', 'scandal', 'bankrupt', 'bankruptcy', 'insolvency', 'layoffs',
   'sanction', 'fined', 'penalty', 'whistleblower', 'ransomware', 'outage', 'downgrade', 'collapse', 'scam',
-  'misconduct', 'resigns', 'indicted', 'default', 'delisted',
+  'misconduct', 'resigns', 'indicted', 'delisted',
+  // Bare 'default' and 'recall' matched "on by default" and Microsoft's Recall feature: only the risk senses.
+  'defaulted', 'defaults on', 'debt default', 'loan default', 'bond default', 'recalls', 'recalled', 'product recall',
 ];
 
 // Common multi-part public suffixes (co.uk, com.au, …): the registrable name is one label earlier.
