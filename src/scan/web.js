@@ -17,9 +17,22 @@ export function certFacts(sock, c) {
   };
 }
 
-function certInfo(host) {
+// Node refuses TLS 1.0/1.1 by default, so a legacy-only server would look like "no HTTPS at all" and the
+// deprecated-TLS check could never fire. Such a handshake is retried once with legacy versions allowed
+// (only to read the certificate and protocol); modern servers keep the default, stricter settings.
+const LEGACY = { minVersion: 'TLSv1', ciphers: 'DEFAULT:@SECLEVEL=0' };
+export const isProtocolError = (e) => /UNSUPPORTED_PROTOCOL|WRONG_VERSION|VERSION_TOO_LOW|NO_PROTOCOLS|HANDSHAKE_FAILURE|NO_SHARED_CIPHER|alert protocol version/i.test(`${e?.code || ''} ${e?.message || ''}`);
+
+export async function certInfo(host, port = 443) {
+  try { return await certInfoOnce(host, port, {}); } catch (e) {
+    if (!isProtocolError(e)) throw e;
+    return certInfoOnce(host, port, LEGACY);
+  }
+}
+
+function certInfoOnce(host, port, extra) {
   return new Promise((resolve, reject) => {
-    const sock = tls.connect({ host, port: 443, servername: host, timeout: 8000, rejectUnauthorized: false, lookup: publicLookup }, () => {
+    const sock = tls.connect({ host, port, servername: host, timeout: 8000, rejectUnauthorized: false, lookup: publicLookup, ...extra }, () => {
       try { resolve(certFacts(sock, sock.getPeerCertificate())); } catch (e) { reject(e); } finally { sock.end(); }
     });
     sock.on('timeout', () => { sock.destroy(); reject(new Error('TLS timed out')); });

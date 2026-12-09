@@ -372,3 +372,12 @@ test('narrative: a failed volume call is not reported as "no news coverage"', as
     if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
   }
 });
+
+test('TLS: only protocol-version handshake failures trigger the legacy (TLS 1.0/1.1) retry', async () => {
+  const { isProtocolError } = await import('../src/scan/web.js');
+  assert.equal(isProtocolError({ code: 'ERR_SSL_UNSUPPORTED_PROTOCOL' }), true);
+  assert.equal(isProtocolError(new Error('error:0A00042E:SSL routines::tlsv1 alert protocol version')), true);
+  assert.equal(isProtocolError({ code: 'ECONNREFUSED' }), false);
+  assert.equal(isProtocolError(new Error('TLS timed out')), false);
+  assert.equal(isProtocolError(null), false);
+});
