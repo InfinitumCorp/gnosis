@@ -1,6 +1,6 @@
 // Shadow IT and forgotten hosts: every subdomain that ever received a public certificate is in
 // Certificate Transparency logs. Attackers read these logs first; so should you.
-import { fetchJson, finding, withTimeout } from './util.js';
+import { fetchJson, finding, TooLargeError, withTimeout } from './util.js';
 
 const RISKY = /(^|[.-])(dev|test|staging|stage|uat|qa|old|legacy|backup|bak|tmp|temp|admin|internal|vpn|jenkins|gitlab|grafana|kibana|jira|confluence|phpmyadmin|db|sql|ftp|beta|demo|sandbox)([.-]|$)/;
 
@@ -28,9 +28,17 @@ export async function scanCt(domain) {
     const url = `https://crt.sh/?q=${encodeURIComponent('%.' + domain)}&output=json&exclude=expired`;
     // crt.sh is a free public service and often answers 502 under load: retry once after a pause.
     const rows = await withTimeout(fetchJson(url, 20000), 21000, 'Certificate Transparency')
-      .catch(async () => { await new Promise((r) => setTimeout(r, 2500)); return withTimeout(fetchJson(url, 20000), 21000, 'Certificate Transparency'); });
+      .catch(async (e) => {
+        if (e instanceof TooLargeError) throw e; // a retry would only download it again
+        await new Promise((r) => setTimeout(r, 2500));
+        return withTimeout(fetchJson(url, 20000), 21000, 'Certificate Transparency');
+      });
     s = summarizeCt(Array.isArray(rows) ? rows : [], domain);
   } catch (e) {
+    if (e instanceof TooLargeError) {
+      out.push(finding('ct.subdomains', 'Subdomain sprawl (CT logs)', 'info', 'This domain has more certificates in public logs than a quick scan can summarize.', 'Review your certificate inventory with a dedicated CT monitoring tool.', 0));
+      return { findings: out, facts: null };
+    }
     out.push(finding('ct.subdomains', 'Subdomain sprawl (CT logs)', 'info', `Certificate Transparency logs did not answer in time (${e.message}). Try again shortly.`, null, 0));
     return { findings: out, facts: null };
   }

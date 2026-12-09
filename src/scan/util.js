@@ -93,10 +93,31 @@ export async function withTimeout(promise, ms, label = 'operation') {
   try { return await Promise.race([promise, timer]); } finally { clearTimeout(t); }
 }
 
-export async function fetchJson(url, ms = 12000) {
+export class TooLargeError extends Error {}
+
+// Read a whole body but give up past `max` bytes (crt.sh answers tens of MB for very large domains,
+// which would blow the serverless memory budget once parsed).
+export async function readAll(r, max) {
+  if (!r.body) return '';
+  const declared = Number(r.headers?.get?.('content-length'));
+  if (declared > max) { r.body.cancel().catch(() => {}); throw new TooLargeError('response too large'); }
+  const reader = r.body.getReader();
+  const chunks = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) { reader.cancel().catch(() => {}); throw new TooLargeError('response too large'); }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export async function fetchJson(url, ms = 12000, { maxBytes = 16 * 1024 * 1024 } = {}) {
   const r = await fetch(url, { headers: { 'user-agent': UA, accept: 'application/json' }, signal: AbortSignal.timeout(ms) });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  const text = await r.text();
+  if (!r.ok) { r.body?.cancel().catch(() => {}); throw new Error(`HTTP ${r.status}`); }
+  const text = await readAll(r, maxBytes);
   try { return JSON.parse(text); } catch { throw new Error('not JSON'); }
 }
 

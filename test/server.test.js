@@ -70,3 +70,13 @@ test('clientIp trusts only the configured proxy header', async () => {
   assert.equal(clientIp(req, 'none'), '3.3.3.3');
   assert.equal(clientIp({ headers: {}, socket: { remoteAddress: '3.3.3.3' } }, 'cloudflare'), '3.3.3.3');
 });
+
+test('readAll returns small bodies and refuses oversized ones', async () => {
+  const { readAll, TooLargeError } = await import('../src/scan/util.js');
+  assert.equal(await readAll(new Response('{"a":1}'), 100), '{"a":1}');
+  await assert.rejects(readAll(new Response('x'.repeat(200)), 100), TooLargeError);
+  const declared = new Response('tiny', { headers: { 'content-length': '999999' } });
+  await assert.rejects(readAll(declared, 100), TooLargeError);
+  const stream = new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(64)); } }); // endless
+  await assert.rejects(readAll(new Response(stream), 1000), TooLargeError);
+});
