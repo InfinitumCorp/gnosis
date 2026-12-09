@@ -16,6 +16,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
   `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log, no analytics, no public seals).
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
+  `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
+  signed by another key, or a link that could not be read (truncated or garbled).
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
 
@@ -32,7 +34,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   `security.txt` counts only with a `Contact:` line; an HTML page at that path (soft 404) does not.
   When the home page redirects to another site, an info finding names it (the headers are that site's).
   A home page or security.txt answering 403/429/5xx (bot protection, rate limit, outage) is reported as
-  unreadable, not scored.
+  unreadable, not scored. An untrusted certificate is reported with its reason in plain words (expired,
+  does not cover the hostname, missing intermediate, self-signed).
 - Mail: when `_mta-sts` is published and the domain has MX hosts, the policy at
   `https://mta-sts.<domain>/.well-known/mta-sts.txt` is fetched the way a sending server does (valid
   certificate, no redirects, HTTP 200). Only `mode: enforce` covering every MX passes; `testing`, `none`, or an
