@@ -527,3 +527,8 @@ test('riskShare: "by default" and the Recall feature are not risk language; real
   const r = riskShare(['Chrome turns on HTTPS by default', 'Microsoft delays Recall feature', 'Acme defaulted on its bonds', 'Acme recalls 10,000 heaters', 'Acme faces debt default']);
   assert.deepEqual(r.hits.map((h) => h.term), ['defaulted', 'recalls', 'debt default']);
 });
+
+test('riskShare matches plural risk words (sanctions, lawsuits, outages, breaches)', () => {
+  const r = riskShare(['New sanctions hit Acme', 'Acme faces two lawsuits', 'Outages hit Acme cloud', 'Acme data breaches revealed', 'Acme penalties grow', 'Acme files leaked', 'Acme wins award']);
+  assert.equal(r.hits.length, 6);
+});

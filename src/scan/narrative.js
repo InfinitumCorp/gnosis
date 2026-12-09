@@ -37,7 +37,7 @@ const newsCache = new Map();
 export const RISK_TERMS = [
   'fraud', 'lawsuit', 'sued', 'breach', 'hack', 'hacked', 'leak', 'probe', 'investigation', 'investigated',
   'short seller', 'short report', 'scandal', 'bankrupt', 'bankruptcy', 'insolvency', 'layoffs',
-  'sanction', 'fined', 'penalty', 'whistleblower', 'ransomware', 'outage', 'downgrade', 'collapse', 'scam',
+  'sanction', 'fined', 'penalty', 'whistleblower', 'ransomware', 'leaked', 'penalties', 'outage', 'downgrade', 'collapse', 'scam',
   'misconduct', 'resigns', 'indicted', 'delisted',
   // Bare 'default' and 'recall' matched "on by default" and Microsoft's Recall feature: only the risk senses.
   'defaulted', 'defaults on', 'debt default', 'loan default', 'bond default', 'recalls', 'recalled', 'product recall',
@@ -70,7 +70,8 @@ export function riskShare(titles) {
   const hits = [];
   for (const t of titles) {
     const low = t.toLowerCase();
-    const term = RISK_TERMS.find((w) => new RegExp(`\\b${w.replace(/ /g, '\\s+')}\\b`).test(low));
+    // Plurals count too: "sanctions", "lawsuits", "outages", "breaches".
+    const term = RISK_TERMS.find((w) => new RegExp(`\\b${w.replace(/ /g, '\\s+')}(?:s|es)?\\b`).test(low));
     if (term) hits.push({ title: t, term });
   }
   return { share: hits.length / titles.length, hits };
