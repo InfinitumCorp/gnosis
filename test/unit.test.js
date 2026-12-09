@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeDomain, isPublicAddress } from '../src/scan/util.js';
-import { spfVerdict, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus } from '../src/scan/email.js';
+import { spfVerdict, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc } from '../src/scan/email.js';
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
@@ -213,4 +213,17 @@ test('SPF redirect= is followed when the record has no all mechanism (RFC 7208 6
   assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=none.example.com', lookup), { verdict: 'broken', via: 'none.example.com' });
   assert.equal(await resolveSpfVerdict('v=spf1 redirect=down.example.com', lookup), null);
   assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=loop.example.com', lookup), { verdict: 'neutral', via: 'loop.example.com' }); // bounded
+});
+
+test('findDmarc climbs to the parent domain and never asks the bare TLD', async () => {
+  const zone = { '_dmarc.example.com': ['v=DMARC1; p=reject; sp=quarantine'], '_dmarc.mail.example.com': [] , '_dmarc.a.mail.example.com': [] };
+  const asked = [];
+  const look = async (n) => { asked.push(n); return zone[n] ?? []; };
+  assert.deepEqual(await findDmarc('a.mail.example.com', look), { records: ['v=DMARC1; p=reject; sp=quarantine'], at: 'example.com' });
+  assert.deepEqual(asked, ['_dmarc.a.mail.example.com', '_dmarc.mail.example.com', '_dmarc.example.com']);
+  asked.length = 0;
+  assert.deepEqual(await findDmarc('nodmarc.org', look), { records: [], at: null });
+  assert.deepEqual(asked, ['_dmarc.nodmarc.org']);
+  assert.equal(await findDmarc('x.example.com', async (n) => (n === '_dmarc.x.example.com' ? [] : null)), null);
+  assert.deepEqual(await findDmarc('example.com', look), { records: ['v=DMARC1; p=reject; sp=quarantine'], at: 'example.com' });
 });

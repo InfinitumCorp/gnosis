@@ -62,11 +62,27 @@ export function mxStatus(answers) {
   return { sendsMail: mx.length > 0, nullMx: (answers || []).length > 0 && mx.length === 0, mx };
 }
 
+// Relevant DMARC record set: _dmarc.<domain>, else the nearest parent's (RFC 7489 6.6.3 organizational
+// domain, done as the DMARCbis tree walk since we carry no public suffix list; the bare TLD is never asked).
+// Returns { records, at } (at = the domain whose _dmarc answered, null when none did) or null when a
+// lookup on the way failed (unknown, not "missing").
+export async function findDmarc(domain, lookupTxt = txt) {
+  const labels = domain.split('.');
+  for (let i = 0; labels.length - i >= 2 && i < 8; i++) {
+    const name = labels.slice(i).join('.');
+    const recs = await lookupTxt(`_dmarc.${name}`);
+    if (!recs) return null;
+    const records = recs.filter((r) => /^v=DMARC1\b/i.test(r));
+    if (records.length) return { records, at: name };
+  }
+  return { records: [], at: null };
+}
+
 export async function scanEmail(domain) {
   const out = [];
   const unknown = (id, title) => finding(id, title, 'info', 'This could not be checked from here right now (the DNS lookup did not complete).', null, 0);
-  const [mxR, rootTxt, dmarcTxt, stsTxt, rptTxt] = await Promise.all([
-    tryDns(domain, 'MX'), txt(domain), txt(`_dmarc.${domain}`), txt(`_mta-sts.${domain}`), txt(`_smtp._tls.${domain}`),
+  const [mxR, rootTxt, dmarcSet, stsTxt, rptTxt] = await Promise.all([
+    tryDns(domain, 'MX'), txt(domain), findDmarc(domain), txt(`_mta-sts.${domain}`), txt(`_smtp._tls.${domain}`),
   ]);
   const { mx, nullMx, sendsMail } = mxStatus(mxR ? mxR.answers : []);
 
@@ -78,7 +94,10 @@ export async function scanEmail(domain) {
 
   const spfRecords = rootTxt ? rootTxt.filter((r) => /^v=spf1\b/i.test(r)) : null;
   const spf = spfRecords?.[0] || null;
-  const dmarcAll = dmarcTxt ? dmarcTxt.filter((r) => /^v=DMARC1\b/i.test(r)) : null;
+  const dmarcAll = dmarcSet ? dmarcSet.records : null;
+  // Inherited from a parent: the parent's sp= (subdomain policy) applies, else its p=.
+  const inherited = dmarcSet?.at && dmarcSet.at !== domain ? dmarcSet.at : null;
+  const from = inherited ? ` (inherited from ${inherited})` : '';
   const dmarcRec = dmarcAll ? dmarcAll[0] || null : undefined;
   const mtaSts = stsTxt ? stsTxt.find((r) => /^v=STSv1\b/i.test(r)) || null : undefined;
   const tlsRpt = rptTxt ? rptTxt.find((r) => /^v=TLSRPTv1\b/i.test(r)) || null : undefined;
@@ -113,12 +132,12 @@ export async function scanEmail(domain) {
     out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', 'No DMARC record: forged mail from this domain lands in inboxes, which is how most invoice and CEO fraud starts.', 'Publish _dmarc with p=none and a rua address, review reports, then move to p=quarantine and p=reject.', 3));
   } else {
     const t = parseDmarc(dmarcRec);
-    const p = (t.p || '').toLowerCase();
+    const p = ((inherited && t.sp) || t.p || '').toLowerCase();
     const pct = dmarcPct(t.pct);
-    if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', 'DMARC rejects forged mail (p=reject).', null, 3));
-    else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (p=quarantine${pct < 100 ? `, only ${pct}%` : ''}).`, 'Move to p=reject once reports are clean.', 3));
-    else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC p=reject applies to only ${pct}% of mail.`, 'Raise pct to 100.', 3));
-    else out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', 'DMARC is monitor-only (p=none): forged mail is still delivered.', 'Review aggregate reports, then enforce with p=quarantine and p=reject.', 3));
+    if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', `DMARC rejects forged mail (p=reject)${from}.`, null, 3));
+    else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (p=quarantine${pct < 100 ? `, only ${pct}%` : ''})${from}.`, 'Move to p=reject once reports are clean.', 3));
+    else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC p=reject applies to only ${pct}% of mail${from}.`, 'Raise pct to 100.', 3));
+    else out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `DMARC is monitor-only (p=none)${from}: forged mail is still delivered.`, 'Review aggregate reports, then enforce with p=quarantine and p=reject.', 3));
     if (!t.rua) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', 'No rua address: you never see who is sending as you.', 'Add rua=mailto:dmarc@your-domain.', 1));
   }
 
