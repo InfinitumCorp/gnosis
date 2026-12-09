@@ -97,8 +97,9 @@
       const token = window.CumulusID?.token?.();
       const res = await fetch(`/api/scan?${q}`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
       if (res.status === 401) { setStatus('status', 'Sign in with your Cumulus://ID to run a scan.', true); window.CumulusID?.signIn?.(); return; }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'The scan failed.');
+      // A platform error page (e.g. a gateway timeout) is not JSON: show the normal failure message, not a parser error.
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.overall) throw new Error(data.error || 'The scan failed.');
       setStatus('status', '');
       render(data);
     } catch (err) { setStatus('status', err.message, true); } finally { $('go').disabled = false; }
