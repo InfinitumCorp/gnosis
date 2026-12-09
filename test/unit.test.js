@@ -289,3 +289,16 @@ test('certSpotterRows maps issuances, follows next links on the API host only, s
   const partial = await certSpotterRows('acme.com', { fetchImpl: quotaLater });
   assert.equal(partial.rows.length, 1); assert.equal(partial.complete, false);
 });
+
+test('CSP only counts when it restricts scripts; publicLookup refuses private addresses', async () => {
+  const { cspRestrictsScripts } = await import('../src/scan/web.js');
+  const { publicLookup } = await import('../src/scan/util.js');
+  assert.equal(cspRestrictsScripts("default-src 'self'"), true);
+  assert.equal(cspRestrictsScripts("frame-ancestors 'none'; Script-Src 'self'"), true);
+  assert.equal(cspRestrictsScripts("frame-ancestors 'none'"), false);
+  assert.equal(cspRestrictsScripts('upgrade-insecure-requests'), false);
+  assert.equal(cspRestrictsScripts("upgrade-insecure-requests, script-src 'self'"), true);
+  assert.equal(cspRestrictsScripts("script-src-elem 'self'"), false);
+  const err = await new Promise((res) => publicLookup('localhost', {}, (e) => res(e)));
+  assert.equal(err?.code, 'ENOTPUBLIC');
+});

@@ -1,7 +1,7 @@
 // The public website: TLS certificate, HTTPS redirect, security headers, security.txt.
 // Only the home page, its redirect and /.well-known/security.txt are requested: the same pages any visitor sees.
 import tls from 'node:tls';
-import { assertPublicHost, finding, UA, withTimeout } from './util.js';
+import { assertPublicHost, finding, publicLookup, UA, withTimeout } from './util.js';
 
 // Facts from a peer certificate. Never throws: a hostile server controls these fields, and an exception
 // inside the TLS connect callback would escape every try/catch and crash the process.
@@ -19,7 +19,7 @@ export function certFacts(sock, c) {
 
 function certInfo(host) {
   return new Promise((resolve, reject) => {
-    const sock = tls.connect({ host, port: 443, servername: host, timeout: 8000, rejectUnauthorized: false }, () => {
+    const sock = tls.connect({ host, port: 443, servername: host, timeout: 8000, rejectUnauthorized: false, lookup: publicLookup }, () => {
       try { resolve(certFacts(sock, sock.getPeerCertificate())); } catch (e) { reject(e); } finally { sock.end(); }
     });
     sock.on('timeout', () => { sock.destroy(); reject(new Error('TLS timed out')); });
@@ -87,6 +87,12 @@ export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || ''));
 
 // HSTS max-age in seconds (RFC 6797 6.1.1: the value may be quoted, the directive name is case-insensitive).
 export const hstsMaxAge = (v) => Number((String(v || '').match(/(?:^|;)\s*max-age\s*=\s*"?(\d+)"?/i) || [])[1] || 0);
+
+// Does a Content-Security-Policy value limit scripts? Only default-src and script-src do; a policy of just
+// frame-ancestors or upgrade-insecure-requests does not stop injected scripts. Several headers arrive
+// comma-joined, and every policy is enforced, so one restricting policy is enough.
+export const cspRestrictsScripts = (v) => String(v || '').split(',').some((policy) =>
+  policy.split(';').some((d) => /^\s*(default-src|script-src)(\s|$)/i.test(d)));
 
 // security.txt (RFC 9116): 'ok' with a Contact line, 'expired' when its Expires date has passed,
 // 'missing' otherwise. A missing or unreadable Expires is not held against the file.
@@ -163,6 +169,14 @@ export async function scanWeb(domain) {
         }
         if (name === 'content-security-policy' && !v && h.get('content-security-policy-report-only')) {
           out.push(finding(`web.h.${name}`, label, 'warn', 'CSP is report-only, so nothing is blocked yet.', 'Enforce the policy once reports are clean.', w));
+          continue;
+        }
+        if (name === 'content-security-policy' && v && !cspRestrictsScripts(v)) {
+          out.push(finding(`web.h.${name}`, label, 'warn', 'A CSP is sent, but it has no default-src or script-src, so injected scripts still run.', "Add script-src (or default-src) to the policy, e.g. default-src 'self'.", w));
+          continue;
+        }
+        if (name === 'x-content-type-options' && v && !/(^|,)\s*nosniff\s*(,|$)/i.test(v)) {
+          out.push(finding(`web.h.${name}`, label, 'warn', `X-Content-Type-Options is "${v.slice(0, 40)}", which browsers ignore; only "nosniff" is recognised.`, fix, w));
           continue;
         }
         out.push(v ? finding(`web.h.${name}`, label, 'pass', 'Present.', null, w) : finding(`web.h.${name}`, label, w >= 2 ? 'fail' : 'warn', risk, fix, w));

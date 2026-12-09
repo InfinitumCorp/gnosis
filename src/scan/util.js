@@ -1,5 +1,6 @@
 // Shared helpers for {GNOSIS} scans. Every network call is passive, public and time-boxed.
 import { lookup } from 'node:dns/promises';
+import { lookup as dnsLookup } from 'node:dns';
 import net from 'node:net';
 import { domainToASCII } from 'node:url';
 
@@ -90,6 +91,20 @@ export async function assertPublicHost(host) {
   if (!addrs.length) throw new Error('no address');
   for (const a of addrs) if (!isPublicAddress(a.address)) throw new Error('resolves to a non-public address');
   return addrs.map((a) => a.address);
+}
+
+// A net/tls `lookup` that refuses non-public addresses at connect time, so a name that re-resolves
+// between assertPublicHost and the connection (DNS rebinding) still cannot reach a private address.
+export function publicLookup(hostname, opts, cb) {
+  if (typeof opts === 'function') { cb = opts; opts = {}; }
+  dnsLookup(hostname, { ...opts, all: true }, (err, addrs) => {
+    if (err) return cb(err);
+    if (!addrs.length || addrs.some((a) => !isPublicAddress(a.address))) {
+      return cb(Object.assign(new Error('resolves to a non-public address'), { code: 'ENOTPUBLIC' }));
+    }
+    if (opts.all) return cb(null, addrs);
+    cb(null, addrs[0].address, addrs[0].family);
+  });
 }
 
 export async function withTimeout(promise, ms, label = 'operation') {
