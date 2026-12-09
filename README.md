@@ -23,7 +23,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - DNS: Cloudflare and Google DNS-over-HTTPS, then the system resolver. Subdomains inherit CAA, NS and
   DMARC from their parent zone when they publish none of their own.
 - The scanned site itself: TLS on 443, `http://` (redirect check), the home page headers and
-  `/.well-known/security.txt`. Every hop is checked against private address space (SSRF guard); the TLS
+  `/.well-known/security.txt` (on `www.<domain>` when the bare name has no address). TLS 1.0/1.1-only
+  servers are detected (a version-mismatch handshake is retried with legacy versions). Every hop is checked against private address space (SSRF guard); the TLS
   connection and every website request re-check the address they dial (DNS-rebinding guard). Headers count only when they protect: CSP needs
   `default-src` or `script-src`, `X-Content-Type-Options` must be `nosniff`, framing needs
   `X-Frame-Options: DENY|SAMEORIGIN` or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
