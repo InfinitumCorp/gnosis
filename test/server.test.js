@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, refund, _sizesForTests } from '../server.js';
+import { handle, allow, refund, scanLimit, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -165,4 +165,14 @@ test('a refused scan (bad input) gives its rate-limit slot back', () => {
   refund('refund-ip');
   assert.equal(allow('refund-ip', 3, now), true);
   refund('nobody-ip'); // no entry: no-op
+});
+
+test('GNOSIS_SCANS_PER_HOUR: malformed values fall back to 12 instead of disabling the limit', () => {
+  assert.equal(scanLimit(undefined), 12);
+  assert.equal(scanLimit(''), 12);
+  assert.equal(scanLimit('abc'), 12);
+  assert.equal(scanLimit('-5'), 12);
+  assert.equal(scanLimit('2.5'), 12);
+  assert.equal(scanLimit('30'), 30);
+  assert.equal(scanLimit('0'), 0);
 });

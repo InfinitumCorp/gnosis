@@ -67,7 +67,13 @@ function sweep(now) {
   for (const m of [hits, cache]) for (const k of m.keys()) { if (m.size < MAX_TRACKED) break; m.delete(k); }
 }
 export const _sizesForTests = () => ({ hits: hits.size, cache: cache.size });
-export function allow(ip, limit = Number(process.env.GNOSIS_SCANS_PER_HOUR || 12), now = Date.now()) {
+// Scans per client IP per hour. A malformed value (NaN, negative) would disable the limit outright
+// (length >= NaN is never true), so anything but a whole number >= 0 falls back to 12.
+export function scanLimit(v = process.env.GNOSIS_SCANS_PER_HOUR) {
+  const n = Number(v);
+  return v !== undefined && String(v).trim() !== '' && Number.isInteger(n) && n >= 0 ? n : 12;
+}
+export function allow(ip, limit = scanLimit(), now = Date.now()) {
   sweep(now);
   const list = (hits.get(ip) || []).filter((t) => now - t < 3600000);
   if (list.length >= limit) { hits.set(ip, list); return false; }
