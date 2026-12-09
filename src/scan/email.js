@@ -169,7 +169,7 @@ export async function scanEmail(domain) {
   out.push(mxR
     ? finding('mail.mx', 'Mail servers', 'info', nullMx
       ? 'This domain publishes a null MX record and does not accept email.'
-      : sendsMail ? `Mail is handled by ${[...mx].sort((a, b) => a.priority - b.priority).slice(0, 3).map((m) => m.exchange).join(', ')}.` : 'No MX record: this domain does not receive email.', null, 0)
+      : sendsMail ? `Mail is handled by ${[...mx].sort((a, b) => a.priority - b.priority).slice(0, 3).map((m) => m.exchange).join(', ')}${mx.length > 3 ? ', …' : '.'}` : 'No MX record: this domain does not receive email.', null, 0)
     : unknown('mail.mx', 'Mail servers'));
 
   const spfRecords = rootTxt ? rootTxt.filter((r) => /^v=spf1\b/i.test(r)) : null;
