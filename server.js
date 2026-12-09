@@ -106,7 +106,20 @@ async function serveStatic(res, path) {
   } catch { send(res, 404, 'Not found'); }
 }
 
-const clientIp = (req) => (req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').toString().split(',')[0].trim();
+// Which header carries the real client IP (used for the rate limit and the audit log). Clients can send
+// these headers themselves, so trust only the one your proxy overwrites:
+// GNOSIS_TRUST_PROXY=cloudflare (CF-Connecting-IP) | xff (first X-Forwarded-For, e.g. Vercel) | none (socket).
+// Unset keeps the original behaviour: CF-Connecting-IP, then X-Forwarded-For, then the socket.
+export function clientIp(req, mode = process.env.GNOSIS_TRUST_PROXY) {
+  const h = req.headers || {};
+  const sock = req.socket?.remoteAddress || '';
+  const m = String(mode || '').trim().toLowerCase();
+  const raw = m === 'none' ? sock
+    : m === 'cloudflare' ? h['cf-connecting-ip'] || sock
+      : m === 'xff' ? h['x-forwarded-for'] || sock
+        : h['cf-connecting-ip'] || h['x-forwarded-for'] || sock;
+  return String(raw).split(',')[0].trim().slice(0, 64);
+}
 
 export async function handle(req, res) {
   let url;

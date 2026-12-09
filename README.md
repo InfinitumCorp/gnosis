@@ -12,7 +12,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
   `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log, no analytics, no public seals).
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
-  Rate limit and scan cache are in-memory, per instance.
+  Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
+  `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
 
 
 ## Google free AI (Gemini free tier)

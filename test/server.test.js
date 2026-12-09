@@ -60,3 +60,13 @@ test('DMARC pct: absent or malformed means 100', async () => {
   assert.equal(dmarcPct('25'), 25);
   assert.equal(dmarcPct('0'), 0);
 });
+
+test('clientIp trusts only the configured proxy header', async () => {
+  const { clientIp } = await import('../server.js');
+  const req = { headers: { 'cf-connecting-ip': '1.1.1.1', 'x-forwarded-for': '2.2.2.2, 10.0.0.1' }, socket: { remoteAddress: '3.3.3.3' } };
+  assert.equal(clientIp(req, undefined), '1.1.1.1');
+  assert.equal(clientIp(req, 'cloudflare'), '1.1.1.1');
+  assert.equal(clientIp(req, 'xff'), '2.2.2.2');
+  assert.equal(clientIp(req, 'none'), '3.3.3.3');
+  assert.equal(clientIp({ headers: {}, socket: { remoteAddress: '3.3.3.3' } }, 'cloudflare'), '3.3.3.3');
+});
