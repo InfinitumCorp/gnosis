@@ -1,6 +1,6 @@
 // One {GNOSIS} exposure scan: "know yourself" (cyber exposure) + "know the enemy" (narrative exposure).
 import { normalizeDomain, withTimeout } from './util.js';
-import { scanDns } from './dns.js';
+import { scanDns, domainExists } from './dns.js';
 import { scanEmail } from './email.js';
 import { scanWeb } from './web.js';
 import { scanCt } from './ct.js';
@@ -24,6 +24,10 @@ export async function runScan(input, { name, narrative = true, external = proces
   const domain = normalizeDomain(input);
   if (!domain) throw Object.assign(new Error('Enter a public domain name, like example.com.'), { status: 400 });
   const started = Date.now();
+  // A typo or lapsed domain would otherwise spend a minute on CT logs and news and still get a grade.
+  if (!(await withTimeout(domainExists(domain), 10000, 'DNS').catch(() => true))) {
+    throw Object.assign(new Error(`${domain} has no DNS records. Check the spelling.`), { status: 400 });
+  }
 
   const [dns, email, web, ct, nar] = await Promise.all([
     settle('dns', scanDns(domain)),

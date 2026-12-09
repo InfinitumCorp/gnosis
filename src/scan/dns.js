@@ -24,6 +24,15 @@ export async function findUp(domain, type, lookup = tryDns) {
   return { answers: [], at: null };
 }
 
+// Is the name in DNS at all? false only when every lookup answered and found nothing: no address and
+// no name servers for the name or any parent below the TLD (a typo, or a lapsed registration).
+// A lookup that could not complete counts as "exists", so a flaky resolver never blocks a scan.
+export async function domainExists(domain, lookup = tryDns) {
+  const [a, aaaa, ns] = await Promise.all([lookup(domain, 'A'), lookup(domain, 'AAAA'), findUp(domain, 'NS', lookup)]);
+  if (!a || !aaaa || !ns) return true;
+  return a.answers.length > 0 || aaaa.answers.length > 0 || ns.answers.length > 0;
+}
+
 // Which authorities a CAA set allows. Only `issue` restricts ordinary certificates (RFC 8659 4.2-4.3):
 // `issuewild` alone limits wildcard certificates and leaves every other name open, and iodef restricts
 // nothing. issuers=[] with restricts=true means issuance is forbidden (issue ";"). wildOnly marks a set

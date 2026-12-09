@@ -328,3 +328,12 @@ test('clickjacking protection needs XFO DENY/SAMEORIGIN or a non-wildcard frame-
   assert.equal(framingRestricted(null, "default-src 'self'"), false);
   assert.equal(framingRestricted('DENY', 'frame-ancestors *'), false);
 });
+
+test('domainExists: false only when every lookup answered empty', async () => {
+  const { domainExists } = await import('../src/scan/dns.js');
+  const empty = async () => ({ answers: [] });
+  assert.equal(await domainExists('typo-xyz.com', empty), false);
+  assert.equal(await domainExists('typo-xyz.com', async (n, t) => (t === 'A' ? null : { answers: [] })), true);
+  assert.equal(await domainExists('docs.acme.com', async (n, t) => ({ answers: t === 'NS' && n === 'acme.com' ? ['ns1.acme.com'] : [] })), true);
+  assert.equal(await domainExists('acme.com', async (n, t) => ({ answers: t === 'A' ? ['1.2.3.4'] : [] })), true);
+});
