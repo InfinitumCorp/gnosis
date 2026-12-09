@@ -54,3 +54,16 @@ test('static fallback when model list fails', async () => {
   await googleChat([], { env, fetchImpl: f });
   assert.equal(used[0], 'gemini-flash-latest');
 });
+
+test('aiSummary gives up at its deadline instead of holding the scan', async () => {
+  resetGoogleState();
+  const hang = (url, o) => url.includes('/models') ? Promise.resolve(res(200, LIST))
+    : new Promise((_, reject) => o.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+  const t0 = Date.now();
+  assert.equal(await aiSummary({ domain: 'a.com', sections: {} }, { env, fetchImpl: hang, deadlineMs: 150 }), null);
+  assert.ok(Date.now() - t0 < 2000);
+  resetGoogleState();
+  const fast = async (url) => url.includes('/models') ? res(200, LIST) : ok('Summary.');
+  const r = await aiSummary({ domain: 'a.com', sections: {} }, { env, fetchImpl: fast, deadlineMs: 5000 });
+  assert.equal(r.text, 'Summary.');
+});
