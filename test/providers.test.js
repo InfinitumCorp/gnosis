@@ -34,6 +34,12 @@ test('literal keys are rejected, never echoed, and bad entries are skipped', () 
   assert.equal(warnings.length, 4);
   assert.ok(!warnings.join().includes(secret));
   assert.equal(loadProviders({ AI_PROVIDERS_JSON: JSON.stringify([MISTRAL]) }).providers.length, 0); // env var unset => skipped
+  // Credentials under other names are refused too; ordinary vendor headers are kept.
+  for (const h of ['X-Auth-Token', 'x-api-secret', 'Cookie', 'X-Goog-Api-Key', 'api_key']) assert.throws(() => validateEntry({ ...MISTRAL, headers: { [h]: secret } }), /secret header/);
+  for (const k of ['api-key', 'accessToken', 'client_secret']) assert.throws(() => validateEntry({ ...MISTRAL, [k]: secret }), /literal key/);
+  assert.throws(() => validateEntry({ ...MISTRAL, baseUrl: `https://x.com/v1?access_token=${secret}` }), /credentials/);
+  const ok = validateEntry({ ...MISTRAL, headers: { 'HTTP-Referer': 'https://a.b', 'X-Title': 'g', 'anthropic-version': '2023-06-01', 'OpenAI-Organization': 'org' } });
+  assert.equal(Object.keys(ok.headers).length, 4);
 });
 
 test('priority ordering: Google (10) first, AI_PROVIDER_ORDER overrides', async () => {

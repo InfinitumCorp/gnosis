@@ -5,8 +5,9 @@ import { readFileSync } from 'node:fs';
 export const KINDS = ['openai', 'anthropic', 'gemini'];
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 const ENV_RE = /^[A-Z_][A-Z0-9_]*$/;
-const KEY_FIELDS = /^(apikey|api_key|key|token|secret|password|authorization|bearer)$/i;
-const SECRET_HEADER = /^(authorization|x-api-key|api-key|x-goog-api-key|proxy-authorization)$/i;
+const KEY_FIELDS = /^(api[-_]?key|key|(access[-_]?|auth[-_]?)?token|(client[-_]?)?secret|password|authorization|bearer)$/i;
+// Any header named like a credential (x-auth-token, x-api-secret, cookie, ...), not only the well-known ones.
+const SECRET_HEADER = /^(proxy-)?authorization$|^cookie$|api[-_]?key|token|secret|passw/i;
 
 function models(v, field) {
   if (v === undefined || v === 'auto') return 'auto';
@@ -32,7 +33,7 @@ export function validateEntry(e) {
   let baseUrl = e.baseUrl ? String(e.baseUrl).replace(/\/+$/, '') : '';
   if (e.kind !== 'gemini') {
     if (!/^https?:\/\/[^\s/]+/i.test(baseUrl)) throw new Error(`"${name}": baseUrl must be an http(s) URL`);
-    if (/^https?:\/\/[^/]*@/i.test(baseUrl) || /[?&](key|api_key|apikey|token)=/i.test(baseUrl)) throw new Error(`"${name}": no credentials in baseUrl`);
+    if (/^https?:\/\/[^/]*@/i.test(baseUrl) || /[?&][^=&#]*(key|token|secret|sig)=/i.test(baseUrl)) throw new Error(`"${name}": no credentials in baseUrl`);
   }
   const priority = e.priority === undefined ? 50 : Number(e.priority);
   if (!Number.isFinite(priority)) throw new Error(`"${name}": priority must be a number`);
