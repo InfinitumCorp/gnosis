@@ -256,3 +256,32 @@ test('spfLookupCount follows includes and stops loops (RFC 7208 4.6.4)', async (
   assert.equal(await spfLookupCount(wide, deep, { maxQueries: 3, limit: 1000 }), null, 'query budget = unknown');
   assert.equal(await spfLookupCount('v=spf1 include:%{d}.x.net -all', look), 1, 'macros counted, not followed');
 });
+
+test('certSpotterRows maps issuances, follows next links on the API host only, stops at the page cap', async () => {
+  const { certSpotterRows } = await import('../src/scan/ct.js');
+  const page = (names, link) => new Response(JSON.stringify(names.map((n) => ({ dns_names: [n], not_after: '2027-01-01T00:00:00Z' }))), { headers: link ? { link } : {} });
+  const asked = [];
+  const pages = {
+    0: () => page(['a.acme.com', 'acme.com'], '<https://api.certspotter.com/v1/issuances?after=5&domain=acme.com>; rel="next"'),
+    1: () => page(['b.acme.com'], null),
+  };
+  const f = async (u) => { asked.push(u); return pages[asked.length - 1](); };
+  const r = await certSpotterRows('acme.com', { fetchImpl: f });
+  assert.equal(r.complete, true);
+  assert.deepEqual(r.rows.map((x) => x.name_value), ['a.acme.com', 'acme.com', 'b.acme.com']);
+  assert.ok(asked[1].startsWith('https://api.certspotter.com/v1/issuances?after=5'));
+
+  const offsite = async () => page(['a.acme.com'], '<https://evil.example/steal>; rel="next"');
+  assert.equal((await certSpotterRows('acme.com', { fetchImpl: offsite })).complete, false);
+
+  let n = 0;
+  const endless = async () => page([`h${n++}.acme.com`], '<https://api.certspotter.com/v1/issuances?after=1>; rel="next"');
+  const capped = await certSpotterRows('acme.com', { fetchImpl: endless, pages: 2 });
+  assert.equal(capped.rows.length, 2); assert.equal(capped.complete, false);
+
+  await assert.rejects(certSpotterRows('acme.com', { fetchImpl: async () => new Response('slow down', { status: 429 }) }), /HTTP 429/);
+  let k = 0;
+  const quotaLater = async () => (k++ ? new Response('', { status: 429 }) : page(['a.acme.com'], '<https://api.certspotter.com/v1/issuances?after=1>; rel="next"'));
+  const partial = await certSpotterRows('acme.com', { fetchImpl: quotaLater });
+  assert.equal(partial.rows.length, 1); assert.equal(partial.complete, false);
+});

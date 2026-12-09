@@ -1,6 +1,6 @@
 // Shadow IT and forgotten hosts: every subdomain that ever received a public certificate is in
 // Certificate Transparency logs. Attackers read these logs first; so should you.
-import { fetchJson, finding, TooLargeError, withTimeout } from './util.js';
+import { fetchJson, finding, readAll, TooLargeError, UA, withTimeout } from './util.js';
 
 const RISKY = /(^|[.-])(dev|test|staging|stage|uat|qa|old|legacy|backup|bak|tmp|temp|admin|internal|vpn|jenkins|gitlab|grafana|kibana|jira|confluence|phpmyadmin|db|sql|ftp|beta|demo|sandbox)([.-]|$)/;
 
@@ -21,19 +21,60 @@ export function summarizeCt(entries, domain, now = Date.now()) {
   return { total: all.length, live: live.length, risky, wildcard, sample: all.slice(0, 40) };
 }
 
+const CERTSPOTTER = 'https://api.certspotter.com';
+
+// Fallback CT source for when crt.sh is down (it often answers 502 under load): SSLMate Cert Spotter,
+// free and unauthenticated with a small hourly quota. It returns unexpired issuances, paginated via
+// Link rel="next"; at most `pages` pages are read, and complete=false means the counts are a floor.
+export async function certSpotterRows(domain, { fetchImpl = fetch, pages = 3, ms = 8000, maxBytes = 4 * 1024 * 1024 } = {}) {
+  let url = `${CERTSPOTTER}/v1/issuances?domain=${encodeURIComponent(domain)}&include_subdomains=true&expand=dns_names`;
+  const rows = [];
+  for (let i = 0; i < pages; i++) {
+    const r = await fetchImpl(url, { headers: { 'user-agent': UA, accept: 'application/json' }, signal: AbortSignal.timeout(ms) });
+    if (!r.ok) {
+      r.body?.cancel().catch(() => {});
+      if (i === 0) throw new Error(`HTTP ${r.status}`);
+      return { rows, complete: false }; // e.g. quota hit on a later page: keep what we have
+    }
+    let j;
+    try { j = JSON.parse(await readAll(r, maxBytes)); } catch (e) { if (e instanceof TooLargeError) throw e; throw new Error('not JSON'); }
+    if (!Array.isArray(j)) throw new Error('unexpected answer');
+    for (const c of j) rows.push({ name_value: (Array.isArray(c?.dns_names) ? c.dns_names : []).join('\n'), not_after: c?.not_after });
+    const next = /<([^>]+)>\s*;\s*rel="?next"?/i.exec(r.headers.get('link') || '');
+    if (!next || !j.length) return { rows, complete: true };
+    const u = new URL(next[1], url);
+    if (u.origin !== CERTSPOTTER) return { rows, complete: false }; // never follow a link off the API host
+    url = u.href;
+  }
+  return { rows, complete: false };
+}
+
+// crt.sh first; on failure Cert Spotter; then one more crt.sh try if time remains. Whole step <= budgetMs.
+async function ctRows(domain, budgetMs = 45000) {
+  const deadline = Date.now() + budgetMs;
+  const left = () => deadline - Date.now();
+  const url = `https://crt.sh/?q=${encodeURIComponent('%.' + domain)}&output=json&exclude=expired`;
+  const crtsh = (ms) => withTimeout(fetchJson(url, ms - 500), ms, 'Certificate Transparency')
+    .then((rows) => ({ rows: Array.isArray(rows) ? rows : [], complete: true }));
+  let firstErr;
+  try { return await crtsh(Math.min(20000, left())); } catch (e) {
+    if (e instanceof TooLargeError) throw e; // a retry would only download it again
+    firstErr = e;
+  }
+  try { return await withTimeout(certSpotterRows(domain), Math.min(15000, left()), 'Certificate Transparency'); } catch (e) {
+    if (e instanceof TooLargeError) throw e;
+  }
+  if (left() < 5000) throw firstErr;
+  return crtsh(left());
+}
+
 export async function scanCt(domain) {
   const out = [];
-  let s;
+  let s, complete;
   try {
-    const url = `https://crt.sh/?q=${encodeURIComponent('%.' + domain)}&output=json&exclude=expired`;
-    // crt.sh is a free public service and often answers 502 under load: retry once after a pause.
-    const rows = await withTimeout(fetchJson(url, 20000), 21000, 'Certificate Transparency')
-      .catch(async (e) => {
-        if (e instanceof TooLargeError) throw e; // a retry would only download it again
-        await new Promise((r) => setTimeout(r, 2500));
-        return withTimeout(fetchJson(url, 20000), 21000, 'Certificate Transparency');
-      });
-    s = summarizeCt(Array.isArray(rows) ? rows : [], domain);
+    const r = await ctRows(domain);
+    complete = r.complete;
+    s = summarizeCt(r.rows, domain);
   } catch (e) {
     if (e instanceof TooLargeError) {
       out.push(finding('ct.subdomains', 'Subdomain sprawl (CT logs)', 'info', 'This domain has more certificates in public logs than a quick scan can summarize.', 'Review your certificate inventory with a dedicated CT monitoring tool.', 0));
@@ -43,7 +84,9 @@ export async function scanCt(domain) {
     return { findings: out, facts: null };
   }
   out.push(finding('ct.subdomains', 'Subdomain sprawl (CT logs)', s.live > 50 ? 'warn' : 'info',
-    `${s.total} subdomain(s) appear in public certificate logs; ${s.live} have a currently valid certificate.`,
+    complete
+      ? `${s.total} subdomain(s) appear in public certificate logs; ${s.live} have a currently valid certificate.`
+      : `At least ${s.total} subdomain(s) appear in public certificate logs; at least ${s.live} have a currently valid certificate.`,
     s.live > 50 ? 'Inventory these hosts and retire the ones nobody owns.' : null, s.live > 50 ? 1 : 0));
   if (s.risky.length) {
     out.push(finding('ct.risky', 'Exposed staging and admin hosts', 'warn',
