@@ -7,7 +7,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 ## Run
 - `npm start` - server on `PORT` (default 8787). Configuration: see `.env.example`.
 - `npm test` - unit tests (no network; AI providers are mocked).
-- `npm run scan -- example.com` - one scan from the command line (needs network).
+- `npm run scan -- example.com` - one scan from the command line (needs network). Input may be a URL or an
+  internationalized name (`münchen.de` is scanned as `xn--mnchen-3ya.de`); bad input exits with code 2.
 - `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
 - Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
   `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log, no analytics, no public seals).
@@ -19,7 +20,12 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - DNS: Cloudflare and Google DNS-over-HTTPS, then the system resolver. Subdomains inherit CAA, NS and
   DMARC from their parent zone when they publish none of their own.
 - The scanned site itself: TLS on 443, `http://` (redirect check), the home page headers and
-  `/.well-known/security.txt`. Every hop is checked against private address space (SSRF guard).
+  `/.well-known/security.txt`. Every hop is checked against private address space (SSRF guard); the TLS
+  connection re-checks the address it dials. Headers count only when they protect: CSP needs
+  `default-src` or `script-src`, `X-Content-Type-Options` must be `nosniff`, framing needs
+  `X-Frame-Options: DENY|SAMEORIGIN` or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
+  CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only).
+- AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
 - Narrative: the GDELT news index. AI summary: the configured LLM providers (below).
 - `GNOSIS_OFFLINE=1` skips CT, GDELT and AI and uses only the system resolver for DNS.
