@@ -381,6 +381,9 @@ test('narrative: a failed volume call is not reported as "no news coverage"', as
     assert.doesNotMatch(vol.detail, /No news coverage/);
     assert.match(vol.detail, /At least 2 recent article/);
     assert.equal(r.facts.mentions30d, null);
+    const spikeF = r.findings.find((f) => f.id === 'nar.spike');
+    assert.equal(spikeF?.status, 'info');
+    assert.equal(spikeF.weight, 0);
   } finally {
     globalThis.fetch = orig;
     if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;

@@ -172,6 +172,9 @@ export async function scanNarrative(domain, name) {
     out.push(sp.z >= 3
       ? finding('nar.spike', 'Attention spike', 'warn', `Mentions in the last 3 days are ${sp.z.toFixed(1)}σ above the 30-day baseline. Something is moving.`, 'Find the trigger story now; early, low-volume signals are cheapest to answer.', 2)
       : finding('nar.spike', 'Attention spike', 'pass', 'No unusual surge in coverage.', null, 1));
+  } else if (vol.status === 'rejected') {
+    // Without the volume timeline there is no baseline to compare with: say so instead of dropping the check.
+    out.push(finding('nar.spike', 'Attention spike', 'info', 'The 30-day volume of coverage could not be read right now, so surges were not checked.', null, 0));
   }
 
   if (articles.length >= 5) {
