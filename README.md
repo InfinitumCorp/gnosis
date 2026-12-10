@@ -14,11 +14,15 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   (`HEAD` is refused on `/api/scan` and `/api/seal` so it cannot start a scan).
 - `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
 - Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
-  `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log, no analytics, no public seals).
+  `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log of every scan attempt: run, cached, failed, or refused as out of scope or over the rate limit; no analytics, no public seals).
+  Sign-in is checked at the Cumulus://ID userinfo endpoint: a rejected token is 401, but an issuer that is down
+  or unreachable is 503 (not 401, which would send a signed-in person back to sign-in in a loop).
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
   `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
   signed by another key, or a link that could not be read (truncated or garbled).
   `/api/seal` answers 409 for a scan that graded nothing (every check unreachable, overall grade `–`).
+  It also answers 409 when a core check could not complete (website HTTPS/headers unreachable, SPF or DMARC
+  lookup unfinished), so a host that drops scanner traffic is not sealed with a grade missing those checks.
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
   IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
@@ -28,7 +32,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   DMARC from their parent zone when they publish none of their own.
 - The scanned site itself: TLS on 443, `http://` (redirect check), the home page headers and
   `/.well-known/security.txt` (on `www.<domain>` when the bare name has no address). TLS 1.0/1.1-only
-  servers are detected (a version-mismatch handshake is retried with legacy versions). Every hop is checked against private address space and the other non-global IANA special-purpose ranges, including IPv6 ones that carry an IPv4 address (mapped, SIIT, NAT64, 6to4) (SSRF guard); the TLS
+  servers are detected (a version-mismatch handshake is retried with legacy versions). A TLS connection that times out or is reset is tried once more before it counts, so one dropped packet does not grade a working site "No HTTPS service". Every hop is checked against private address space and the other non-global IANA special-purpose ranges, including IPv6 ones that carry an IPv4 address (mapped, SIIT, NAT64, 6to4) (SSRF guard); the TLS
   connection and every website request re-check the address they dial (DNS-rebinding guard). Headers count only when they protect: CSP needs
   `default-src` or `script-src` without a bare `'unsafe-inline'` (a nonce, hash or `'strict-dynamic'` is fine; `script-src-elem` and `script-src-attr`, which inline event handlers follow, are each checked) and without a wildcard script source (`*`, `https:`, `data:`), `X-Content-Type-Options` must be `nosniff` (only its first value counts), `Permissions-Policy` must be valid structured-field syntax such as `camera=()` (the old Feature-Policy form is ignored), `Referrer-Policy` must name a known policy (else browsers ignore it) that is not `unsafe-url` or `no-referrer-when-downgrade`, framing needs
   `X-Frame-Options: DENY|SAMEORIGIN` (several distinct values block framing when any is DENY, SAMEORIGIN or ALLOWALL, per the HTML spec) or a non-wildcard CSP `frame-ancestors` (which wins over XFO; only the first `frame-ancestors` of a policy counts, as browsers ignore a repeat).
@@ -39,9 +43,11 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   graded a fail too (browsers ignore HSTS over HTTP, RFC 6797 8.1).
   An HSTS header with a repeated directive (`max-age=31536000; max-age=0`) is invalid and ignored by
   browsers (RFC 6797 6.1), so it is a fail too. Only the first of several HSTS headers is read, and a
-  max-age that is not all digits (`max-age=31536000abc`) counts as missing.
-  A home page or security.txt answering 403/429/5xx (bot protection, rate limit, outage) is reported as
-  unreadable, not scored. An untrusted certificate is reported with its reason in plain words (expired,
+  max-age that is not all digits (`max-age=31536000abc`) counts as missing. A max-age is reported in whole days rounded down
+  (or hours/seconds under a day), so one just short of the 180-day pass mark never reads as 180 days.
+  A home page or security.txt answering 403/406/418/423/429/451/5xx (bot protection, WAF or JavaScript challenge,
+  rate limit, legal block, outage) is reported as unreadable, not scored. A `Server` header holding only an IPv4
+  address names a host, not a software version, so it is not flagged. An untrusted certificate is reported with its reason in plain words (expired,
   does not cover the hostname, missing intermediate, self-signed).
 - Mail: an SPF record (or its redirect target) repeating `redirect=` or `exp=` is a permanent error for receivers
   (RFC 7208 6), so it is a fail.
@@ -55,7 +61,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
 - DNS TXT data in presentation form (Cloudflare DoH) is unescaped per RFC 1035 5.1: `\DDD` decimal bytes are rebuilt and read as UTF-8, `\X` is `X`.
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
-- Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage" or a silently missing check; a query GDELT refuses is reported as such, not as a timeout). AI summary: the configured LLM providers (below).
+- Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage" or a silently missing check; a query GDELT refuses is reported as such, not as a timeout; calls share one rate-limited queue, and a call still queued when its scan stops waiting is dropped without being sent, so a busy server never works through a backlog of abandoned lookups). AI summary: the configured LLM providers (below).
 - `GNOSIS_OFFLINE=1` skips CT, GDELT and AI and uses only the system resolver for DNS.
 
 

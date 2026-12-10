@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, refund, scanLimit, rateKey, publicOrigin, sealable, _sizesForTests } from '../server.js';
+import { handle, allow, refund, scanLimit, rateKey, publicOrigin, sealable, sealGaps, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -210,4 +210,27 @@ test('sealable: no seal for a scan that graded nothing (overall score null)', ()
   assert.equal(sealable({ overall: { score: null, grade: '–' } }), false);
   assert.equal(sealable({}), false);
   assert.equal(sealable(null), false);
+});
+
+test('sealGaps: no seal when a core check (website, SPF, DMARC) could not complete', () => {
+  const f = (id, status) => ({ id, status, weight: status === 'info' ? 0 : 2 });
+  const scan = (web, mail, facts = {}) => ({ overall: { score: 100, grade: 'A' }, sections: { web: { findings: web, facts }, mail: { findings: mail }, dns: { findings: [f('dns.resolve', 'pass')] } } });
+  const mailOk = [f('mail.spf', 'pass'), f('mail.dmarc', 'fail')];
+  // Complete scan (a failing check is still graded).
+  assert.deepEqual(sealGaps(scan([f('web.tls', 'pass'), f('web.h.content-security-policy', 'fail')], mailOk)), []);
+  assert.deepEqual(sealGaps(scan([f('web.tls', 'fail')], mailOk)), []);
+  // Both web ports timed out: web.tls is info, so the website was never graded (seen live: microsoft.com scored A 100).
+  assert.deepEqual(sealGaps(scan([f('web.tls', 'info'), f('web.redirect', 'info')], mailOk)), ['website (HTTPS and security headers)']);
+  // Certificate read, but the home page timed out: headers (CSP, HSTS, weight 2 each) never graded.
+  assert.deepEqual(sealGaps(scan([f('web.tls', 'pass'), f('web.headers', 'info')], mailOk)), ['website (HTTPS and security headers)']);
+  // The web section ran out of time.
+  assert.deepEqual(sealGaps(scan([f('web.error', 'info')], mailOk)), ['website (HTTPS and security headers)']);
+  // SPF / DMARC lookups that did not finish (a missing DMARC would otherwise be a weight-3 fail).
+  assert.deepEqual(sealGaps(scan([f('web.tls', 'pass')], [f('mail.spf', 'info'), f('mail.dmarc', 'info')])), ['SPF', 'DMARC']);
+  assert.deepEqual(sealGaps(scan([f('web.tls', 'pass')], [f('mail.error', 'info')])), ['SPF', 'DMARC']);
+  // No public web address is an answer about the domain, not a gap; a failed lookup is a gap.
+  assert.deepEqual(sealGaps(scan([f('web.reach', 'info')], mailOk, { skipped: 'none' })), []);
+  assert.deepEqual(sealGaps(scan([f('web.reach', 'info')], mailOk, { skipped: 'private' })), []);
+  assert.deepEqual(sealGaps(scan([f('web.reach', 'info')], mailOk, { skipped: 'unknown' })), ['website (HTTPS and security headers)']);
+  assert.deepEqual(sealGaps(null), ['website (HTTPS and security headers)', 'SPF', 'DMARC']);
 });

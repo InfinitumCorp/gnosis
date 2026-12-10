@@ -76,6 +76,17 @@ export async function certInfo(host, port = 443) {
   }
 }
 
+// The certificate as scanWeb reads it: 9 s per attempt, and a timeout or reset is tried once more before
+// it counts. A single dropped SYN or reset on 443 would otherwise grade a working site 'No HTTPS service'
+// (a weight-3 fail) when port 80 answered, since only both ports failing is treated as unreachable.
+export async function certInfoRetry(host, { fetchCert = (h) => withTimeout(certInfo(h), 9000, 'TLS'), tries = 2 } = {}) {
+  for (let i = 1; ; i++) {
+    try { return await fetchCert(host); } catch (e) {
+      if (i >= tries || !NO_ANSWER.includes(tlsReason(e))) throw e;
+    }
+  }
+}
+
 function certInfoOnce(host, port, extra) {
   return new Promise((resolve, reject) => {
     const sock = tls.connect({ host, port, servername: host, timeout: 8000, rejectUnauthorized: false, lookup: publicLookup, ...extra }, () => {
@@ -170,7 +181,13 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
 
 // A Server / X-Powered-By value that names a software version (nginx/1.18.0, Microsoft-IIS/10.0, PHP/8.1),
 // as opposed to opaque edge identifiers such as "ECS (dcb/7F84)".
-export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || ''));
+// An IPv4 address in the header (nic.ru sends "Server: 31.177.76.4") names a host, not a software version.
+export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || '').replace(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/g, ''));
+
+// Statuses a bot wall, WAF or geo-block answers with instead of the site: 406 (ModSecurity's default
+// block), 418, 423 (nic.ru's JavaScript challenge page), 429 (rate limit), 451 (blocked for legal reasons)
+// and 5xx. Headers or a missing file on such a page describe the block, not the site.
+export const refusedScan = (s) => s === 406 || s === 418 || s === 423 || s === 429 || s === 451 || s >= 500;
 
 // HSTS max-age in seconds (RFC 6797 6.1.1: the value may be quoted, the directive name is case-insensitive).
 // Only the first header counts (8.1; several arrive comma-joined), so 'includeSubDomains, max-age=31536000'
@@ -348,15 +365,23 @@ export function securityTxtStatus(body, now = Date.now(), contentType = '') {
 // HSTS for the site (RFC 6797 6.1.1), so it protects nothing.
 // plain: the header came on a plain-HTTP page (the HTTPS home page redirected there), and browsers
 // ignore HSTS received over HTTP (RFC 6797 8.1), so it protects nothing.
+// A max-age as a report reads it. Whole days are rounded down, so 15551999 s (just short of the 180-day bar)
+// is not shown as "only 180 days", and an age under a day is shown in hours or seconds, not "0 days".
+export function hstsAgeText(age) {
+  if (age >= 86400) return `${Math.floor(age / 86400)} days`;
+  if (age >= 3600) return `${Math.floor(age / 3600)} hour(s)`;
+  return `${age} second(s)`;
+}
+
 export function hstsFinding(v, label = 'HSTS', w = 2, { plain = false } = {}) {
   const age = hstsMaxAge(v);
   const id = 'web.h.strict-transport-security';
   if (plain) return finding(id, label, 'fail', 'Sent only on a plain-HTTP page, where browsers ignore it.', 'Keep the home page on HTTPS and send Strict-Transport-Security: max-age=31536000; includeSubDomains there.', w);
   const bad = hstsInvalid(v);
   if (bad) return finding(id, label, 'fail', `Present but invalid (${bad}), so browsers ignore it.`, 'Send one Strict-Transport-Security header: max-age=31536000; includeSubDomains, each directive once.', w);
-  if (age >= 15552000) return finding(id, label, 'pass', `Present (max-age ${Math.round(age / 86400)} days).`, null, w);
+  if (age >= 15552000) return finding(id, label, 'pass', `Present (max-age ${hstsAgeText(age)}).`, null, w);
   if (age === 0) return finding(id, label, 'fail', 'Present but max-age is 0 (or missing), which tells browsers to drop HSTS for this site.', 'Send Strict-Transport-Security: max-age=31536000; includeSubDomains.', w);
-  return finding(id, label, 'warn', `Present but max-age is only ${Math.round(age / 86400)} days.`, 'Raise max-age to at least 180 days.', w);
+  return finding(id, label, 'warn', `Present but max-age is only ${hstsAgeText(age)}.`, 'Raise max-age to at least 180 days.', w);
 }
 
 export const HEADER_CHECKS = [
@@ -390,6 +415,9 @@ export async function scanWeb(domain) {
     let onWww = false;
     if (noAddress) { try { await assertPublicHost(www); onWww = true; } catch { /* report the original reason */ } }
     if (!onWww) {
+      // Why the website was skipped: 'none' (no address) and 'private' (not a public address) are answers
+      // about the domain; 'unknown' (the lookup itself failed) is not, so a seal is not issued on it.
+      facts.skipped = noAddress ? 'none' : e.message === 'resolves to a non-public address' ? 'private' : 'unknown';
       out.push(finding('web.reach', 'Website reachable', 'info', `Website checks skipped: ${e.message}.`, null, 0));
       return { findings: out, facts };
     }
@@ -403,7 +431,7 @@ export async function scanWeb(domain) {
     try {
       const r = await httpUpgrade(host);
       // A rate-limit or error answer says nothing about whether HTTP would have redirected.
-      out.push(!r.upgraded && (r.status === 429 || r.status >= 500)
+      out.push(!r.upgraded && refusedScan(r.status)
         ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', `Plain HTTP answered ${r.status}, so the redirect could not be checked right now.`, null, 0)
         : r.upgraded
         ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', `Plain HTTP redirects (${r.status}) to HTTPS.`, null, 1)
@@ -417,7 +445,7 @@ export async function scanWeb(domain) {
 
   // TLS certificate
   let cert = null;
-  try { cert = await withTimeout(certInfo(host), 9000, 'TLS'); } catch (e) { facts.tlsError = e.message; facts.tlsReason = tlsReason(e); }
+  try { cert = await certInfoRetry(host); } catch (e) { facts.tlsError = e.message; facts.tlsReason = tlsReason(e); }
   if (!cert) {
     // Say why (refused, timed out, handshake error): a timeout can be transient, a refusal is not.
     if (NO_ANSWER.includes(facts.tlsReason)) await upgradeP; // need to know whether port 80 answered
@@ -438,7 +466,7 @@ export async function scanWeb(domain) {
       const r = await get(`https://${host}/`, { redirect: 'follow' });
       r.body?.cancel().catch(() => {}); // only the headers are needed
       // A bot-protection, rate-limit or error page is not the site: its missing headers would be false fails.
-      if (r.status === 403 || r.status === 429 || r.status >= 500) throw new Error(`HTTP ${r.status}`);
+      if (r.status === 403 || refusedScan(r.status)) throw new Error(`HTTP ${r.status}`);
       const h = r.headers;
       facts.status = r.status;
       // Redirected to another site (a parent brand, a hosting page): the headers judged below are that site's.
@@ -504,8 +532,8 @@ export async function scanWeb(domain) {
   const securityTxtP = !cert ? [] : (async (out) => {
     try {
       const r = await get(`https://${host}/.well-known/security.txt`, { redirect: 'follow' });
-      // Blocked or failing (WAF 401/403, 429, 5xx) says nothing about whether the file exists.
-      if (r.status === 401 || r.status === 403 || r.status === 429 || r.status >= 500) {
+      // Blocked or failing (WAF 401/403, a refusedScan status) says nothing about whether the file exists.
+      if (r.status === 401 || r.status === 403 || refusedScan(r.status)) {
         r.body?.cancel().catch(() => {});
         throw new Error(`HTTP ${r.status}`);
       }

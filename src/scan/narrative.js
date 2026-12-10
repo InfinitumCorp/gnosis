@@ -13,13 +13,17 @@ const gapMs = () => { const v = process.env.GNOSIS_GDELT_GAP_MS, n = Number(v); 
 let queue = Promise.resolve();
 let lastCall = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export function gdelt(url, timeoutMs = 15000) {
+// `deadline` (epoch ms) is when the caller stops waiting. A call whose turn in the queue comes too late
+// is dropped without contacting GDELT: under load, calls already given up on would otherwise still run
+// one by one, each 5 s apart, and push every later scan's news lookup past its own deadline too.
+export function gdelt(url, timeoutMs = 15000, { deadline = Infinity } = {}) {
   const run = async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const wait = lastCall + gapMs() - Date.now();
+      if (Date.now() + Math.max(wait, 0) + 1000 > deadline) throw new Error('timed out in the GDELT queue');
       if (wait > 0) await sleep(wait);
       lastCall = Date.now();
-      try { return await fetchJson(url, timeoutMs); } catch (e) {
+      try { return await fetchJson(url, Math.max(1000, Math.min(timeoutMs, deadline - Date.now()))); } catch (e) {
         if (!/HTTP 429/.test(e.message) || attempt) throw e;
       }
     }
@@ -110,7 +114,7 @@ export async function scanNarrative(domain, name) {
     const deadline = Date.now() + NARRATIVE_MS;
     const call = (url, label) => {
       const left = Math.min(40000, deadline - Date.now());
-      return settle(left < 3000 ? Promise.reject(new Error(`${label} timed out`)) : withTimeout(gdelt(url), left, label));
+      return settle(left < 3000 ? Promise.reject(new Error(`${label} timed out`)) : withTimeout(gdelt(url, 15000, { deadline: Date.now() + left }), left, label));
     };
     arts = await call(`${base}&mode=artlist&maxrecords=75&sort=datedesc`, 'news articles');
     vol = await call(`${base}&mode=timelinevolraw`, 'news volume');

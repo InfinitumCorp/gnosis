@@ -220,6 +220,17 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.equal(revealsVersion('ECS (dcb/7F84)'), false);
   assert.equal(revealsVersion('cloudflare'), false);
   assert.equal(revealsVersion(null), false);
+  // An IPv4 address is a host, not a version (nic.ru: "Server: 31.177.76.4"); a version next to one still counts.
+  assert.equal(revealsVersion('31.177.76.4'), false);
+  assert.equal(revealsVersion('edge 10.0.0.1'), false);
+  assert.equal(revealsVersion('nginx/1.18.0 (10.0.0.1)'), true);
+  assert.equal(revealsVersion('Apache/2.4'), true);
+});
+
+test('refusedScan: bot-wall, WAF, geo-block and error statuses are not the site', async () => {
+  const { refusedScan } = await import('../src/scan/web.js');
+  for (const s of [406, 418, 423, 429, 451, 500, 503]) assert.equal(refusedScan(s), true, String(s));
+  for (const s of [200, 301, 401, 403, 404, 410]) assert.equal(refusedScan(s), false, String(s));
 });
 
 test('certFacts never throws on hostile certificate fields', async () => {
@@ -856,6 +867,29 @@ test('narrative: a query GDELT answers with error text is not reported as a time
   }
 });
 
+test('certInfoRetry: a transient timeout or reset on 443 is tried once more; a refusal or TLS error is not', async () => {
+  const { certInfoRetry } = await import('../src/scan/web.js');
+  const cert = { authorized: true, protocol: 'TLSv1.3' };
+  const flaky = (errs) => { let n = 0; const f = async () => { const e = errs[n++]; if (e) throw e; return cert; }; f.calls = () => n; return f; };
+  // One timeout, then the handshake works: the site has HTTPS (before: graded 'No HTTPS service', weight 3).
+  let f = flaky([new Error('TLS timed out')]);
+  assert.deepEqual(await certInfoRetry('example.com', { fetchCert: f }), cert);
+  assert.equal(f.calls(), 2);
+  f = flaky([Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })]);
+  assert.deepEqual(await certInfoRetry('example.com', { fetchCert: f }), cert);
+  // Two timeouts in a row are a real answer: the error is passed on for noHttpsFinding.
+  f = flaky([new Error('TLS timed out'), new Error('TLS timed out')]);
+  await assert.rejects(certInfoRetry('example.com', { fetchCert: f }), /timed out/);
+  assert.equal(f.calls(), 2);
+  // A refusal (nothing listens) or a handshake failure is definite: no second try.
+  f = flaky([Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })]);
+  await assert.rejects(certInfoRetry('example.com', { fetchCert: f }), /ECONNREFUSED/);
+  assert.equal(f.calls(), 1);
+  f = flaky([Object.assign(new Error('ssl handshake failure'), { code: 'EPROTO' })]);
+  await assert.rejects(certInfoRetry('example.com', { fetchCert: f }));
+  assert.equal(f.calls(), 1);
+});
+
 test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 443-only timeout is a fail', async () => {
   const { noHttpsFinding } = await import('../src/scan/web.js');
   const both = noHttpsFinding('timed out', 'timed out');
@@ -887,6 +921,11 @@ test('hstsFinding: max-age=0 switches HSTS off (fail), short is warn, 180+ days 
   assert.equal(hstsFinding('includeSubDomains').status, 'fail');
   assert.equal(hstsFinding('max-age=86400').status, 'warn');
   assert.match(hstsFinding('max-age=86400').detail, /only 1 days/);
+  // Under a day is not '0 days', and just under 180 days is not rounded up to the bar it misses.
+  assert.match(hstsFinding('max-age=300').detail, /only 300 second\(s\)\./);
+  assert.match(hstsFinding('max-age=7200').detail, /only 2 hour\(s\)\./);
+  assert.match(hstsFinding('max-age=15551999').detail, /only 179 days\./);
+  assert.match(hstsFinding('max-age=15552000').detail, /max-age 180 days/);
   assert.equal(hstsFinding('max-age=31536000; includeSubDomains').status, 'pass');
   assert.equal(hstsFinding('max-age=0').id, 'web.h.strict-transport-security');
   // RFC 6797 6.1: a repeated directive makes the header invalid; only the first header counts (8.1).
@@ -1005,4 +1044,25 @@ test('isMtaStsRecord / isTlsRptRecord need the version then ";" or the end (RFC 
   assert.equal(isTlsRptRecord('v=TLSRPTv1;rua=mailto:a@b.test'), true);
   assert.equal(isTlsRptRecord('v=TLSRPTv1.1; rua=mailto:a@b.test'), false);
   assert.equal(isTlsRptRecord('v=TLSRPTv1-test; rua=mailto:a@b.test'), false);
+});
+
+test('gdelt: a queued call whose caller has given up is dropped without contacting GDELT', async () => {
+  const { gdelt } = await import('../src/scan/narrative.js');
+  const orig = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (u) => { seen.push(String(u)); return new Response('{"ok":1}', { status: 200, headers: { 'content-type': 'application/json' } }); };
+  const gap = process.env.GNOSIS_GDELT_GAP_MS;
+  process.env.GNOSIS_GDELT_GAP_MS = '1500';
+  try {
+    assert.deepEqual(await gdelt('https://gdelt.invalid/first'), { ok: 1 });
+    // Next turn is ~1.5 s away, but this caller waits only 300 ms: no request may be sent for it.
+    await assert.rejects(gdelt('https://gdelt.invalid/late', 15000, { deadline: Date.now() + 300 }), /timed out in the GDELT queue/);
+    assert.deepEqual(seen, ['https://gdelt.invalid/first']);
+    // A caller with time left still gets its turn.
+    assert.deepEqual(await gdelt('https://gdelt.invalid/ontime', 15000, { deadline: Date.now() + 10000 }), { ok: 1 });
+    assert.deepEqual(seen, ['https://gdelt.invalid/first', 'https://gdelt.invalid/ontime']);
+  } finally {
+    globalThis.fetch = orig;
+    if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
+  }
 });

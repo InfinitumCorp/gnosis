@@ -118,6 +118,14 @@ test('sign-in check asks the Cumulus://ID userinfo endpoint and rejects junk', a
   const deny = async () => ({ ok: false, json: async () => ({}) });
   assert.equal(await whoIs(req('Bearer ' + 'b'.repeat(40)), { fetchImpl: deny }), null);
   assert.equal((await whoIs(req('bearer ' + 'c'.repeat(40)), { fetchImpl: ok })).sub, 'u1', 'scheme is case-insensitive');
+  // A rejected token (401) is "not signed in"; the issuer being down or unreachable is not (503, not cached).
+  const rejected = async () => ({ ok: false, status: 401, json: async () => ({}) });
+  assert.equal(await whoIs(req('Bearer ' + 'd'.repeat(40)), { fetchImpl: rejected }), null);
+  const down = async () => ({ ok: false, status: 502, json: async () => ({}) });
+  await assert.rejects(whoIs(req('Bearer ' + 'e'.repeat(40)), { fetchImpl: down }), (e) => e.status === 503);
+  const offline = async () => { throw new TypeError('fetch failed'); };
+  await assert.rejects(whoIs(req('Bearer ' + 'e'.repeat(40)), { fetchImpl: offline }), (e) => e.status === 503 && /could not be reached/.test(e.message));
+  assert.equal((await whoIs(req('Bearer ' + 'e'.repeat(40)), { fetchImpl: ok })).sub, 'u1', 'an outage is not cached');
 });
 
 test('DNS-over-HTTPS answers parse for every record type', () => {
@@ -146,4 +154,34 @@ test('CLI scan keeps the MIL scope lock: an unlisted domain is refused before an
   assert.equal(r.status, 2);
   assert.match(r.stderr, /not-allowed-unit\.com is not on GNOSIS_ALLOWED_DOMAINS/);
   assert.equal(r.stdout, '', 'no scan output');
+});
+
+test('MIL server audits a scan refused by the rate limit (every scan attempt leaves a trace)', async () => {
+  const http = await import('node:http');
+  const { spawn } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const idp = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ sub: 'u-audit' })); });
+  await new Promise((r) => idp.listen(0, '127.0.0.1', r));
+  const dir = await mkdtemp(join(tmpdir(), 'gnosis-'));
+  const file = join(dir, 'audit.jsonl');
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const env = { ...process.env, PORT: String(port), GNOSIS_EDITION: 'military', GNOSIS_ALLOWED_DOMAINS: 'allowed-unit.org', GNOSIS_OFFLINE: '1',
+    GNOSIS_SCANS_PER_HOUR: '0', GNOSIS_AUDIT_FILE: file, GNOSIS_CID_USERINFO: `http://127.0.0.1:${idp.address().port}/userinfo`, GNOSIS_TRUST_PROXY: 'none' };
+  const srv = spawn(process.execPath, [fileURLToPath(new URL('../server.js', import.meta.url))], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    await new Promise((resolve, reject) => {
+      srv.stdout.on('data', (d) => { if (/listening/.test(d)) resolve(); });
+      srv.on('exit', (c) => reject(new Error(`server exited ${c}`)));
+      setTimeout(() => reject(new Error('server did not start')), 15000);
+    });
+    const r = await fetch(`http://127.0.0.1:${port}/api/scan?domain=allowed-unit.org`, { headers: { authorization: `Bearer ${'t'.repeat(40)}` } });
+    assert.equal(r.status, 429);
+    const entries = (await readFile(file, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].event, 'scan.refused');
+    assert.equal(entries[0].reason, 'rate-limit');
+    assert.equal(entries[0].domain, 'allowed-unit.org');
+    assert.equal(entries[0].sub, 'u-audit');
+    assert.equal((await verifyAudit(file)).ok, true);
+  } finally { srv.kill(); idp.close(); }
 });
