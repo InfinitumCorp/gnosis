@@ -42,7 +42,7 @@ export async function domainExists(domain, lookup = tryDns) {
 // that has issuewild but no issue.
 export function caaPolicy(answers) {
   const issue = answers.filter((r) => r.tag === 'issue');
-  const issuers = [...new Set(issue.map((r) => String(r.value).split(';')[0].trim()).filter(Boolean))];
+  const issuers = [...new Set(issue.map((r) => String(r.value).split(';')[0].trim().toLowerCase()).filter(Boolean))].sort(); // CA names are case-insensitive; sorted so the report does not change with answer order
   return { restricts: issue.length > 0, issuers, wildOnly: !issue.length && answers.some((r) => r.tag === 'issuewild') };
 }
 
