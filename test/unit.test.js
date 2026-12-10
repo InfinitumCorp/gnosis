@@ -653,3 +653,14 @@ test('narrative: a query GDELT answers with error text is not reported as a time
     if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
   }
 });
+
+test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 443-only timeout is a fail', async () => {
+  const { noHttpsFinding } = await import('../src/scan/web.js');
+  const both = noHttpsFinding('timed out', 'timed out');
+  assert.equal(both.status, 'info');
+  assert.equal(both.weight ?? 0, 0);
+  assert.equal(noHttpsFinding('timed out', undefined).status, 'fail');
+  assert.equal(noHttpsFinding('timed out', 'connection refused').status, 'fail');
+  assert.equal(noHttpsFinding('connection refused', 'timed out').status, 'fail');
+  assert.match(noHttpsFinding('connection refused').detail, /\(connection refused\)/);
+});
