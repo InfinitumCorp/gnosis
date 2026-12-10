@@ -159,3 +159,23 @@ test('AI summary deadline: default 30 s, capped at 90 s, junk ignored', async ()
   assert.equal(summaryDeadlineMs({ GNOSIS_AI_SUMMARY_MS: '999999' }), 90000);
   for (const v of ['0', '-5', 'abc', '']) assert.equal(summaryDeadlineMs({ GNOSIS_AI_SUMMARY_MS: v }), 30000);
 });
+
+test('a gemini provider entry with a smart/fast list uses exactly those models', async () => {
+  resetRouterState(); resetGoogleState();
+  const sent = [];
+  const f = async (url, o) => {
+    if (url.includes('/models?')) return res(200, { models: [{ name: 'models/gemini-9-flash', supportedGenerationMethods: ['generateContent'] }] });
+    const body = JSON.parse(o.body);
+    sent.push(body.model);
+    assert.equal(body.models, undefined); // the option is not sent to the API
+    return body.model === 'my-pick-2' ? res(200, { choices: [{ message: { content: 'ok' } }] }) : res(503, 'busy');
+  };
+  const env = { AI_PROVIDERS_JSON: JSON.stringify([{ name: 'gem', kind: 'gemini', apiKeyEnv: 'GEM_KEY', fast: ['my-pick-1', 'my-pick-2'], smart: 'auto' }]), GEM_KEY: 'k' };
+  const r = await aiChat([{ role: 'user', content: 'x' }], { tier: 'fast', env, fetchImpl: f });
+  assert.equal(r.text, 'ok'); assert.equal(r.model, 'my-pick-2');
+  assert.deepEqual(sent, ['my-pick-1', 'my-pick-2']);
+  // "auto" keeps Google's own ranking from the model list.
+  sent.length = 0;
+  await assert.rejects(aiChat([{ role: 'user', content: 'x' }], { tier: 'smart', env, fetchImpl: f }));
+  assert.deepEqual(sent, ['gemini-9-flash']);
+});

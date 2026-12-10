@@ -109,10 +109,13 @@ function cool(model, ms) { state.cool.set(model, Date.now() + ms); }
 
 // Chat completion through Google. Returns { text, model, provider } or throws if every Google model failed
 // (callers then fall through to the product's other providers). Extra OpenAI-style fields (tools, stream) pass through.
-export async function googleChat(messages, { tier = 'smart', env = process.env, fetchImpl = fetch, timeoutMs = 25000, ...extra } = {}) {
+// `models` (a list of ids, e.g. a provider entry's configured smart/fast list) replaces the automatic choice.
+export async function googleChat(messages, { tier = 'smart', env = process.env, fetchImpl = fetch, timeoutMs = 25000, models: fixed, ...extra } = {}) {
   if (!googleAvailable(env)) throw Object.assign(new Error('google provider not configured'), { code: 'NO_KEY' });
   if (state.hostCoolUntil > Date.now()) throw Object.assign(new Error('google unavailable in this region'), { code: 'GEO' });
-  const list = await candidates(tier, env, fetchImpl);
+  const list = Array.isArray(fixed) && fixed.length
+    ? fixed.filter((m) => (state.cool.get(m) || 0) <= Date.now())
+    : await candidates(tier, env, fetchImpl);
   if (!list.length) throw new Error('all Google models cooling down');
   let last;
   for (const model of list.slice(0, 5)) {

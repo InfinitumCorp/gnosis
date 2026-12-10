@@ -53,7 +53,9 @@ async function modelsFor(p, tier, key, fetchImpl) {
 async function tryProvider(p, messages, { tier, env, fetchImpl, timeoutMs, extra }) {
   if (p.kind === 'gemini') {
     const key = p.apiKeyEnv ? env[p.apiKeyEnv] : null;
-    return googleChat(messages, { tier, env: key ? { ...env, GEMINI_API_KEY: key } : env, fetchImpl, timeoutMs, ...extra });
+    // A configured smart/fast list is honoured for Gemini too ("auto" keeps Google's own ranking).
+    const fixed = Array.isArray(p[tier]) ? { models: p[tier] } : {};
+    return googleChat(messages, { tier, env: key ? { ...env, GEMINI_API_KEY: key } : env, fetchImpl, timeoutMs, ...extra, ...fixed });
   }
   const key = p.apiKeyEnv ? String(env[p.apiKeyEnv] || '').trim() : '';
   const list = (await modelsFor(p, tier, key, fetchImpl)).filter((m) => (st.cool.get(`${p.name}/${m}`) || 0) <= Date.now());
