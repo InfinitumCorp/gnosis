@@ -19,6 +19,7 @@ test('GNOSIS_* settings lose a stray byte-order mark and whitespace', () => {
 test('editions: civilian, business and military have the right guard rails', () => {
   assert.equal(currentEdition({}).id, 'business');
   assert.equal(currentEdition({ GNOSIS_EDITION: 'nonsense' }).id, 'business');
+  assert.equal(currentEdition({ GNOSIS_EDITION: 'MIL' }).id, 'military');
   const mil = currentEdition({ GNOSIS_EDITION: 'military' });
   assert.equal(mil.analytics, false, 'military products are excluded from Amplitude');
   assert.equal(mil.publicSeals, false);
@@ -80,11 +81,16 @@ test('sign-in check asks the Cumulus://ID userinfo endpoint and rejects junk', a
   assert.equal(calls, 1, 'cached');
   const deny = async () => ({ ok: false, json: async () => ({}) });
   assert.equal(await whoIs(req('Bearer ' + 'b'.repeat(40)), { fetchImpl: deny }), null);
+  assert.equal((await whoIs(req('bearer ' + 'c'.repeat(40)), { fetchImpl: ok })).sub, 'u1', 'scheme is case-insensitive');
 });
 
 test('DNS-over-HTTPS answers parse for every record type', () => {
   assert.equal(parseAnswer('TXT', '"v=spf1 include:a" " -all"'), 'v=spf1 include:a -all');
+  assert.equal(parseAnswer('TXT', 'note="quoted" text'), 'note="quoted" text'); // Google DoH: bare text
   assert.deepEqual(parseAnswer('MX', '10 route1.mx.cloudflare.net.'), { priority: 10, exchange: 'route1.mx.cloudflare.net' });
   assert.equal(parseAnswer('NS', 'cecelia.ns.cloudflare.com.'), 'cecelia.ns.cloudflare.com');
   assert.deepEqual(parseAnswer('CAA', '0 issue "letsencrypt.org"'), { tag: 'issue', value: 'letsencrypt.org' });
+  // RFC 3597 generic form some resolvers send for CAA
+  assert.deepEqual(parseAnswer('CAA', '\\# 22 00 05 69 73 73 75 65 6c 65 74 73 65 6e 63 72 79 70 74 2e 6f 72 67'), { tag: 'issue', value: 'letsencrypt.org' });
+  assert.deepEqual(parseAnswer('CAA', '\\# 2 00 09'), { tag: '', value: '\\# 2 00 09' }, 'truncated hex is not misread');
 });

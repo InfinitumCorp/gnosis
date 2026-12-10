@@ -1,6 +1,7 @@
 // Email impersonation defense: can someone send mail that looks like it came from this domain?
 import { tryDns } from './resolve.js';
-import { finding } from './util.js';
+import { assertPublicHost, finding, withTimeout } from './util.js';
+import { request, readCapped, tlsReason } from './web.js';
 
 // null = lookup failed (unknown), [] = no records.
 const txt = async (name) => { const r = await tryDns(name, 'TXT'); return r ? r.answers : null; };
@@ -14,12 +15,127 @@ export function parseDmarc(record) {
   return tags;
 }
 
+// DMARC pct: an integer 0-100; absent or malformed means 100 (RFC 7489 6.3).
+export function dmarcPct(v) {
+  const n = Number(v);
+  return v !== undefined && v !== '' && Number.isInteger(n) && n >= 0 && n <= 100 ? n : 100;
+}
+
 export function spfVerdict(spf) {
   if (!spf) return 'missing';
   const all = spf.trim().split(/\s+/).find((t) => /^[+\-~?]?all$/i.test(t));
   if (!all) return 'neutral';
   const q = '+-~?'.includes(all[0]) ? all[0] : '+';
   return { '+': 'open', '-': 'strict', '~': 'soft', '?': 'neutral' }[q];
+}
+
+// SPF redirect= modifier (RFC 7208 6.1): used only when the record has no all mechanism.
+// Returns the target domain, or null (none, or it uses macros we cannot expand).
+export function spfRedirect(spf) {
+  if (!spf || spf.trim().split(/\s+/).some((t) => /^[+\-~?]?all$/i.test(t))) return null;
+  const m = spf.trim().split(/\s+/).map((t) => t.match(/^redirect=(.+)$/i)).find(Boolean);
+  const target = m ? m[1].trim().toLowerCase().replace(/\.$/, '') : '';
+  return target && !target.includes('%') && /^[a-z0-9_.-]+$/.test(target) ? target : null;
+}
+
+// Follow up to `hops` SPF redirects. Returns { verdict, via } where via is the last redirect target,
+// or null when a redirect target could not be looked up.
+export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
+  let rec = spf, via = null;
+  for (let i = 0; i < hops; i++) {
+    const target = spfRedirect(rec);
+    if (!target) break;
+    const recs = await lookupTxt(target);
+    if (!recs) return null;
+    const next = recs.filter((r) => /^v=spf1\b/i.test(r));
+    via = target;
+    // RFC 7208 6.1: a redirect to a domain without exactly one SPF record is a permanent error.
+    if (next.length !== 1) return { verdict: 'broken', via };
+    rec = next[0];
+  }
+  return { verdict: spfVerdict(rec), via };
+}
+
+// DNS-querying terms in an SPF evaluation (RFC 7208 4.6.4): include, a, mx, ptr, exists and redirect,
+// counted through nested includes. Receivers stop at 10 and treat SPF as a permanent error.
+// Returns the count (stops counting once past `limit`), or null when a lookup failed or the query
+// budget ran out (unknown). Each include/redirect term counts before it is followed, so loops end.
+// `broken`, when given, collects include: targets without exactly one SPF record (RFC 7208 5.2: permanent error).
+export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 25, broken = null } = {}) {
+  let count = 0, queries = 0;
+  const walk = async (rec) => {
+    const terms = rec.trim().split(/\s+/).slice(1);
+    const hasAll = terms.some((t) => /^[+\-~?]?all$/i.test(t));
+    const targets = [];
+    for (const t of terms) {
+      const inc = t.match(/^[+\-~?]?include:(.+)$/i);
+      const red = t.match(/^redirect=(.+)$/i);
+      if (inc) { count++; targets.push({ raw: inc[1], include: true }); }
+      else if (red && !hasAll) { count++; targets.push({ raw: red[1], include: false }); }
+      else if (/^[+\-~?]?(a|mx|ptr)([:/]|$)/i.test(t) || /^[+\-~?]?exists:/i.test(t)) count++;
+    }
+    for (const { raw, include } of targets) {
+      if (count > limit) return;
+      const name = raw.trim().toLowerCase().replace(/\.$/, '');
+      if (name.includes('%') || !/^[a-z0-9_.-]+$/.test(name)) continue; // macros cannot be expanded here
+      if (++queries > maxQueries) throw new Error('budget');
+      const recs = await lookupTxt(name);
+      if (!recs) throw new Error('lookup failed');
+      const next = recs.filter((r) => /^v=spf1\b/i.test(r));
+      if (next.length === 1) await walk(next[0]);
+      else if (broken && include) broken.push(name); // a broken redirect target is judged by resolveSpfVerdict
+    }
+  };
+  try { await walk(spf); } catch { return null; }
+  return count;
+}
+
+// MTA-STS policy file (RFC 8461 3.2): "key: value" lines. Returns { mode, mx, maxAge } or null when the
+// body is not a valid STSv1 policy (wrong version, or a mode other than enforce/testing/none).
+export function parseMtaStsPolicy(body) {
+  const kv = { mx: [] };
+  for (const line of String(body || '').split(/\r?\n/)) {
+    const m = line.match(/^\s*([a-z_]+)\s*:\s*(.*?)\s*$/i);
+    if (!m) continue;
+    const k = m[1].toLowerCase();
+    if (k === 'mx') kv.mx.push(m[2].toLowerCase());
+    else if (!(k in kv)) kv[k] = m[2];
+  }
+  const mode = String(kv.mode || '').toLowerCase();
+  if (kv.version !== 'STSv1' || !['enforce', 'testing', 'none'].includes(mode)) return null;
+  return { mode, mx: kv.mx, maxAge: Number(kv.max_age) || null };
+}
+
+// Does an MX host match a policy mx: pattern? "*.example.com" covers exactly one extra leftmost label (RFC 8461 4.1).
+export function mxMatchesPolicy(host, patterns) {
+  const h = String(host || '').toLowerCase().replace(/\.$/, '');
+  return (patterns || []).some((p) => {
+    const q = String(p).toLowerCase().replace(/\.$/, '');
+    if (!q.startsWith('*.')) return h === q;
+    const dot = h.indexOf('.');
+    return dot > 0 && h.slice(dot + 1) === q.slice(2);
+  });
+}
+
+// Fetch the policy the way a sending server does (RFC 8461 3.3): HTTPS with a valid certificate,
+// no redirects, 200 only. Returns { policy } | { problem } (the policy is definitely not usable) |
+// { unknown } (a timeout or reset: it may work for senders, it just did not answer us).
+export async function fetchMtaStsPolicy(domain, { fetchUrl = (u) => request(u, { timeoutMs: 8000 }), checkHost = assertPublicHost } = {}) {
+  const host = `mta-sts.${domain}`;
+  try {
+    await checkHost(host);
+    const r = await fetchUrl(`https://${host}/.well-known/mta-sts.txt`);
+    const body = await readCapped(r, 64 * 1024);
+    if (r.status !== 200) return { problem: `the policy file returned HTTP ${r.status}${r.status >= 300 && r.status < 400 ? ' (senders do not follow redirects)' : ''}` };
+    const policy = parseMtaStsPolicy(body);
+    return policy ? { policy } : { problem: 'the policy file is not a valid STSv1 policy' };
+  } catch (e) {
+    // Certificate errors (expired, wrong name) are why senders refuse a policy, so they are named.
+    const why = /CERT|certificate/i.test(`${e?.code} ${e?.message}`) ? 'invalid certificate' : tlsReason(e) || 'request failed';
+    if (/timed out|reset/.test(why) || e?.code === 'EAI_AGAIN') return { unknown: e?.code === 'EAI_AGAIN' ? 'DNS lookup failed' : why };
+    if (why === 'no address') return { problem: `${host}, where the policy file must be served, has no address` };
+    return { problem: `the policy file at https://${host}/ could not be fetched (${why})` };
+  }
 }
 
 // Classify MX answers. A null MX (RFC 7505, exchange ".") means the domain accepts no mail,
@@ -29,24 +145,52 @@ export function mxStatus(answers) {
   return { sendsMail: mx.length > 0, nullMx: (answers || []).length > 0 && mx.length === 0, mx };
 }
 
+// Relevant DMARC record set: _dmarc.<domain>, else the nearest parent's (RFC 7489 6.6.3 organizational
+// domain, done as the DMARCbis tree walk since we carry no public suffix list; the bare TLD is never asked).
+// Returns { records, at } (at = the domain whose _dmarc answered, null when none did) or null when a
+// lookup on the way failed (unknown, not "missing").
+export async function findDmarc(domain, lookupTxt = txt) {
+  const labels = domain.split('.');
+  for (let i = 0; labels.length - i >= 2 && i < 8; i++) {
+    const name = labels.slice(i).join('.');
+    const recs = await lookupTxt(`_dmarc.${name}`);
+    if (!recs) return null;
+    const records = recs.filter((r) => /^v=DMARC1\b/i.test(r));
+    if (records.length) return { records, at: name };
+  }
+  return { records: [], at: null };
+}
+
 export async function scanEmail(domain) {
   const out = [];
   const unknown = (id, title) => finding(id, title, 'info', 'This could not be checked from here right now (the DNS lookup did not complete).', null, 0);
-  const [mxR, rootTxt, dmarcTxt, stsTxt, rptTxt] = await Promise.all([
-    tryDns(domain, 'MX'), txt(domain), txt(`_dmarc.${domain}`), txt(`_mta-sts.${domain}`), txt(`_smtp._tls.${domain}`),
+  const [mxR, rootTxt, dmarcSet, stsTxt, rptTxt] = await Promise.all([
+    tryDns(domain, 'MX'), txt(domain), findDmarc(domain), txt(`_mta-sts.${domain}`), txt(`_smtp._tls.${domain}`),
   ]);
   const { mx, nullMx, sendsMail } = mxStatus(mxR ? mxR.answers : []);
 
   out.push(mxR
     ? finding('mail.mx', 'Mail servers', 'info', nullMx
       ? 'This domain publishes a null MX record and does not accept email.'
-      : sendsMail ? `Mail is handled by ${[...mx].sort((a, b) => a.priority - b.priority).slice(0, 3).map((m) => m.exchange).join(', ')}.` : 'No MX record: this domain does not receive email.', null, 0)
+      : sendsMail ? `Mail is handled by ${[...mx].sort((a, b) => a.priority - b.priority || (a.exchange < b.exchange ? -1 : a.exchange > b.exchange ? 1 : 0)).slice(0, 3).map((m) => m.exchange).join(', ')}${mx.length > 3 ? ', …' : '.'}` : 'No MX record: this domain does not receive email.', null, 0)
     : unknown('mail.mx', 'Mail servers'));
 
   const spfRecords = rootTxt ? rootTxt.filter((r) => /^v=spf1\b/i.test(r)) : null;
   const spf = spfRecords?.[0] || null;
-  const dmarcRec = dmarcTxt ? dmarcTxt.find((r) => /^v=DMARC1\b/i.test(r)) || null : undefined;
+  const dmarcAll = dmarcSet ? dmarcSet.records : null;
+  // Inherited from a parent: the parent's sp= (subdomain policy) applies, else its p=.
+  const inherited = dmarcSet?.at && dmarcSet.at !== domain ? dmarcSet.at : null;
+  const from = inherited ? ` (inherited from ${inherited})` : '';
+  const dmarcRec = dmarcAll ? dmarcAll[0] || null : undefined;
+  // Effective DMARC policy rejects all unauthenticated mail (a single record, p=reject or inherited sp=reject, pct=100).
+  const dmarcTags = dmarcRec && dmarcAll.length === 1 ? parseDmarc(dmarcRec) : null;
+  // An invalid sp= falls back to p= (RFC 7489 6.3).
+  const validPolicy = (v) => ['none', 'quarantine', 'reject'].includes(String(v || '').toLowerCase());
+  const dmarcTag = inherited && validPolicy(dmarcTags?.sp) ? 'sp' : 'p';
+  const dmarcRejectsAll = Boolean(dmarcTags) && String(dmarcTags[dmarcTag] || '').toLowerCase() === 'reject' && dmarcPct(dmarcTags.pct) === 100;
   const mtaSts = stsTxt ? stsTxt.find((r) => /^v=STSv1\b/i.test(r)) || null : undefined;
+  // RFC 8461 3.1: more than one STSv1 record means senders assume no MTA-STS policy at all.
+  const stsCount = stsTxt ? stsTxt.filter((r) => /^v=STSv1\b/i.test(r)).length : 0;
   const tlsRpt = rptTxt ? rptTxt.find((r) => /^v=TLSRPTv1\b/i.test(r)) || null : undefined;
 
   if (!spfRecords) {
@@ -54,13 +198,30 @@ export async function scanEmail(domain) {
   } else if (spfRecords.length > 1) {
     out.push(finding('mail.spf', 'Sender policy (SPF)', 'fail', 'More than one SPF record: receivers treat this as a permanent error and SPF stops protecting you.', 'Merge them into a single v=spf1 record.', 2));
   } else {
-    const v = spfVerdict(spf);
+    // The lookup count is best effort: time-boxed, and an unknown count never changes the verdict.
+    const broken = [];
+    const [r, lookups] = await Promise.all([
+      resolveSpfVerdict(spf, txt),
+      spf ? withTimeout(spfLookupCount(spf, txt, { broken }), 8000, 'SPF lookups').catch(() => null) : null,
+    ]);
+    let v = r ? r.verdict : 'unknown';
+    if (lookups > 10 && v !== 'missing' && v !== 'unknown') v = 'toomany';
+    // Forged mail matches no mechanism, so evaluation always reaches a broken include and ends in a
+    // permanent error before -all/~all applies. Only trusted when the whole walk completed.
+    else if (lookups !== null && broken.length && ['strict', 'soft', 'neutral'].includes(v)) v = 'badinclude';
+    const via = r?.via ? ` (via redirect to ${r.via})` : '';
     const map = {
-      missing: ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing).', 2],
-      open: ['fail', 'SPF ends in +all, which authorizes every server on the internet.', 'Replace +all with -all.', 2],
-      neutral: ['warn', 'SPF exists but does not tell receivers to reject other senders.', 'End the record with -all or ~all.', 2],
-      soft: ['pass', 'SPF soft-fails unknown senders (~all).', null, 2],
-      strict: ['pass', 'SPF rejects unknown senders (-all).', null, 2],
+      unknown: ['info', 'SPF redirects to another domain whose record could not be looked up right now.', null, 0],
+      broken: ['fail', `SPF redirects to ${r?.via}, which does not publish exactly one SPF record, so receivers treat SPF as a permanent error.`, 'Point redirect= at a domain with a single valid v=spf1 record.', 2],
+      missing: dmarcRejectsAll
+        ? ['warn', `No SPF record. DMARC ${dmarcTag}=reject${from} still stops forged mail at receivers that check it, but some filters rely on SPF alone.`, 'Publish v=spf1 with your real senders and -all (just v=spf1 -all if this domain sends no mail).', 2]
+        : ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing); just v=spf1 -all if this domain sends no mail.', 2],
+      badinclude: ['fail', `SPF includes ${broken[0]}, which does not publish exactly one SPF record, so receivers stop with a permanent error before the final all rule, and forged mail is not rejected by SPF.`, `Remove or correct include:${broken[0]}.`, 2],
+      toomany: ['fail', `SPF needs more than 10 DNS lookups through its includes, so receivers treat it as a permanent error and it protects nothing.`, 'Remove unused include: entries or flatten the record to 10 lookups or fewer.', 2],
+      open: ['fail', `SPF ends in +all${via}, which authorizes every server on the internet.`, 'Replace +all with -all.', 2],
+      neutral: ['warn', `SPF exists but does not tell receivers to reject other senders${via}.`, 'End the record with -all or ~all.', 2],
+      soft: ['pass', `SPF soft-fails unknown senders (~all)${via}.`, null, 2],
+      strict: ['pass', `SPF rejects unknown senders (-all)${via}.`, null, 2],
     };
     const [s, d, f, w] = map[v];
     out.push(finding('mail.spf', 'Sender policy (SPF)', s, d, f, w));
@@ -68,24 +229,49 @@ export async function scanEmail(domain) {
 
   if (dmarcRec === undefined) {
     out.push(unknown('mail.dmarc', 'Spoofing enforcement (DMARC)'));
+  } else if (dmarcAll.length > 1) {
+    // RFC 7489 6.6.3: more than one DMARC record means receivers apply no DMARC policy at all.
+    out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', 'More than one DMARC record: receivers ignore all of them, so forged mail is delivered.', 'Keep a single v=DMARC1 record at _dmarc.', 3));
   } else if (!dmarcRec) {
     out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', 'No DMARC record: forged mail from this domain lands in inboxes, which is how most invoice and CEO fraud starts.', 'Publish _dmarc with p=none and a rua address, review reports, then move to p=quarantine and p=reject.', 3));
   } else {
-    const t = parseDmarc(dmarcRec);
-    const p = (t.p || '').toLowerCase();
-    const pct = t.pct ? Number(t.pct) : 100;
-    if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', 'DMARC rejects forged mail (p=reject).', null, 3));
-    else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (p=quarantine${pct < 100 ? `, only ${pct}%` : ''}).`, 'Move to p=reject once reports are clean.', 3));
-    else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC p=reject applies to only ${pct}% of mail.`, 'Raise pct to 100.', 3));
-    else out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', 'DMARC is monitor-only (p=none): forged mail is still delivered.', 'Review aggregate reports, then enforce with p=quarantine and p=reject.', 3));
+    const t = dmarcTags;
+    const tag = dmarcTag; // which tag governs this name (sp= when inherited from a parent that sets it)
+    const p = (t[tag] || '').toLowerCase();
+    const pct = dmarcPct(t.pct);
+    if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', `DMARC rejects forged mail (${tag}=reject)${from}.`, null, 3));
+    else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (${tag}=quarantine${pct < 100 ? `, only ${pct}%` : ''})${from}.`, `Move to ${tag}=reject once reports are clean.`, 3));
+    else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC ${tag}=reject applies to only ${pct}% of mail${from}.`, 'Raise pct to 100.', 3));
+    else if (p !== 'none') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `The DMARC record${from} has ${t.p === undefined ? 'no p= tag' : `an invalid p=${String(t.p).slice(0, 20)}`}, so receivers ignore it or treat it as monitor-only: forged mail is still delivered.`, 'Set p=quarantine or p=reject (p= must come right after v=DMARC1).', 3));
+    else out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `DMARC is monitor-only (${tag}=none)${from}: forged mail is still delivered.`, 'Review aggregate reports, then enforce with p=quarantine and p=reject.', 3));
     if (!t.rua) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', 'No rua address: you never see who is sending as you.', 'Add rua=mailto:dmarc@your-domain.', 1));
+    // rua is a list of URIs (RFC 7489 6.4): a bare address (rua=dmarc@example.com) is ignored by receivers.
+    else if (!t.rua.split(',').some((u) => /^\s*(mailto|https):\S/i.test(u))) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', `The rua value "${t.rua.slice(0, 60)}" is not a mailto: address, so receivers send no reports.`, 'Write it as rua=mailto:dmarc@your-domain.', 1));
   }
 
   if (sendsMail && mtaSts !== undefined && tlsRpt !== undefined) {
-    out.push(mtaSts
-      ? finding('mail.mtasts', 'Encrypted mail delivery (MTA-STS)', 'pass', 'MTA-STS is published, so senders must use TLS to reach you.', null, 1)
-      : finding('mail.mtasts', 'Encrypted mail delivery (MTA-STS)', 'warn', 'No MTA-STS policy: mail to you can be downgraded to plaintext in transit.', 'Publish an MTA-STS policy and the _mta-sts TXT record.', 1));
-    out.push(tlsRpt
+    const T = 'Encrypted mail delivery (MTA-STS)';
+    // The TXT record only announces a policy; the policy file says whether senders must use TLS.
+    const pol = stsCount === 1 ? await withTimeout(fetchMtaStsPolicy(domain), 10000, 'MTA-STS policy').catch(() => ({ unknown: 'timed out' })) : null;
+    out.push(stsCount > 1
+      ? finding('mail.mtasts', T, 'warn', 'More than one MTA-STS TXT record: senders ignore MTA-STS entirely, so mail can be downgraded to plaintext.', 'Keep a single v=STSv1 record at _mta-sts.', 1)
+      : !mtaSts
+      ? finding('mail.mtasts', T, 'warn', 'No MTA-STS policy: mail to you can be downgraded to plaintext in transit.', 'Publish an MTA-STS policy and the _mta-sts TXT record.', 1)
+      : pol.policy?.mode === 'enforce' && mx.some((m) => !mxMatchesPolicy(m.exchange, pol.policy.mx))
+      ? finding('mail.mtasts', T, 'warn', `MTA-STS enforce mode does not list ${mx.filter((m) => !mxMatchesPolicy(m.exchange, pol.policy.mx)).slice(0, 2).map((m) => m.exchange).join(', ')}, so senders that apply it refuse to deliver mail there.`, 'Add every MX host (or a *.domain pattern) as an mx: line in the policy file.', 1)
+      : pol.policy?.mode === 'enforce'
+      ? finding('mail.mtasts', T, 'pass', 'MTA-STS is published in enforce mode, so senders must use TLS to reach you.', null, 1)
+      : pol.policy?.mode === 'testing'
+      ? finding('mail.mtasts', T, 'warn', 'MTA-STS is in testing mode: senders only report TLS failures and still deliver, so mail can be downgraded to plaintext.', 'Set mode: enforce in the policy file once TLS-RPT reports are clean.', 1)
+      : pol.policy
+      ? finding('mail.mtasts', T, 'warn', 'The MTA-STS policy sets mode: none, which switches MTA-STS off.', 'Set mode: enforce in the policy file.', 1)
+      : pol.problem
+      ? finding('mail.mtasts', T, 'warn', `The _mta-sts record is published but ${pol.problem}, so senders apply no policy.`, `Serve a valid policy at https://mta-sts.${domain}/.well-known/mta-sts.txt (HTTP 200, valid certificate, no redirect).`, 1)
+      : finding('mail.mtasts', T, 'info', `The _mta-sts record is published, but its policy file could not be read from here right now (${pol.unknown}).`, null, 0));
+    // RFC 8460 3: rua= (mailto: or https:) is required; without it no report can be sent.
+    out.push(tlsRpt && !/(^|;)\s*rua\s*=\s*(mailto|https):/i.test(tlsRpt)
+      ? finding('mail.tlsrpt', 'Mail TLS reporting', 'info', 'A TLS-RPT record is published but has no valid rua= address, so no reports are sent.', 'Add rua=mailto:... to the _smtp._tls record.', 0)
+      : tlsRpt
       ? finding('mail.tlsrpt', 'Mail TLS reporting', 'pass', 'TLS-RPT reports are enabled.', null, 0)
       : finding('mail.tlsrpt', 'Mail TLS reporting', 'info', 'No TLS-RPT record, so delivery failures are invisible.', 'Add _smtp._tls with rua=mailto:...', 0));
   }

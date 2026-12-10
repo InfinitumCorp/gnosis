@@ -54,7 +54,9 @@ export function issueSeal(scan) {
 export function verifySeal(seal) {
   try {
     const k = sealKeys();
-    if (!seal || seal.kid !== k.kid) return { valid: false, reason: 'Signed by an unknown key.' };
+    // A truncated or garbled link decodes to nothing usable: that is unreadable, not a foreign key.
+    if (!seal || typeof seal !== 'object' || !seal.payload || typeof seal.payload !== 'object' || typeof seal.sig !== 'string') return { valid: false, reason: 'The seal could not be read.' };
+    if (seal.kid !== k.kid) return { valid: false, reason: 'Signed by an unknown key.' };
     const body = Buffer.from(canonical(seal.payload));
     if (createHash('sha256').update(body).digest('hex') !== seal.digest) return { valid: false, reason: 'The seal contents were changed.' };
     const ok = verify(null, body, k.publicKey, Buffer.from(seal.sig, 'base64url'));

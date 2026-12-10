@@ -1,6 +1,8 @@
 // Shared helpers for {GNOSIS} scans. Every network call is passive, public and time-boxed.
 import { lookup } from 'node:dns/promises';
+import { lookup as dnsLookup } from 'node:dns';
 import net from 'node:net';
+import { domainToASCII } from 'node:url';
 
 export const UA = 'GNOSIS-ExposureScan/0.1 (+https://infinitumcorporation.ai; passive public checks)';
 
@@ -15,11 +17,16 @@ export function normalizeDomain(input) {
   s = s.split(/[/?#]/)[0];                              // path, query, fragment
   s = s.replace(/^[^@]*@/, '');                         // userinfo
   s = s.replace(/:\d+$/, '');                           // port
+  s = s.replace(/[。．｡]/g, '.');          // ideographic / full-width dots
   s = s.replace(/\.$/, '');                             // trailing dot
+  // Internationalized names (münchen.de, пример.рф) become their punycode form (xn--...), which is
+  // what DNS, TLS and CT logs use. Invalid IDNs come back empty and are rejected below.
+  if (/[^\x00-\x7f]/.test(s)) s = domainToASCII(s);
   s = s.replace(/^www\./, '');
   if (net.isIP(s)) return null;
   if (!HOST.test(s)) return null;
-  if (/(^|\.)(localhost|local|internal|intranet|lan|home|corp|test|invalid|example)$/.test(s)) return null;
+  // Special-use names (RFC 6761, 7686, 9476): also reverse-DNS zones (.arpa), Tor (.onion) and .alt.
+  if (/(^|\.)(localhost|localdomain|local|internal|intranet|lan|home|corp|test|invalid|example|onion|arpa|alt)$/.test(s)) return null;
   return s;
 }
 
@@ -47,13 +54,18 @@ const embeddedV4 = (g, i) => `${g[i] >> 8}.${g[i] & 255}.${g[i + 1] >> 8}.${g[i 
 // IPv4-mapped, NAT64 and 6to4 are judged by the IPv4 address they carry, in dotted or hex form.
 export function isPublicAddress(ip) {
   if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
+    const [a, b, c] = ip.split('.').map(Number);
     if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
     if (a === 100 && b >= 64 && b <= 127) return false;
     if (a === 169 && b === 254) return false;
     if (a === 172 && b >= 16 && b <= 31) return false;
     if (a === 192 && b === 168) return false;
-    if (a === 192 && b === 0) return false;
+    // Only 192.0.0.0/24 (IETF) and 192.0.2.0/24 (TEST-NET-1) are reserved: the rest of 192.0.0.0/16 is
+    // public (WordPress.com serves from 192.0.78.0/24).
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
+    if (a === 198 && b === 51 && c === 100) return false; // TEST-NET-2
+    if (a === 203 && b === 0 && c === 113) return false;  // TEST-NET-3
+    if (a === 192 && b === 88 && c === 99) return false;  // deprecated 6to4 relay anycast
     if (a === 198 && (b === 18 || b === 19)) return false;
     return true;
   }
@@ -82,16 +94,51 @@ export async function assertPublicHost(host) {
   return addrs.map((a) => a.address);
 }
 
+// A net/tls `lookup` that refuses non-public addresses at connect time, so a name that re-resolves
+// between assertPublicHost and the connection (DNS rebinding) still cannot reach a private address.
+export function publicLookup(hostname, opts, cb) {
+  if (typeof opts === 'function') { cb = opts; opts = {}; }
+  dnsLookup(hostname, { ...opts, all: true }, (err, addrs) => {
+    if (err) return cb(err);
+    if (!addrs.length || addrs.some((a) => !isPublicAddress(a.address))) {
+      return cb(Object.assign(new Error('resolves to a non-public address'), { code: 'ENOTPUBLIC' }));
+    }
+    if (opts.all) return cb(null, addrs);
+    cb(null, addrs[0].address, addrs[0].family);
+  });
+}
+
 export async function withTimeout(promise, ms, label = 'operation') {
   let t;
   const timer = new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${label} timed out`)), ms); });
   try { return await Promise.race([promise, timer]); } finally { clearTimeout(t); }
 }
 
-export async function fetchJson(url, ms = 12000) {
+export class TooLargeError extends Error {}
+
+// Read a whole body but give up past `max` bytes (crt.sh answers tens of MB for very large domains,
+// which would blow the serverless memory budget once parsed).
+export async function readAll(r, max) {
+  if (!r.body) return '';
+  const declared = Number(r.headers?.get?.('content-length'));
+  if (declared > max) { r.body.cancel().catch(() => {}); throw new TooLargeError('response too large'); }
+  const reader = r.body.getReader();
+  const chunks = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) { reader.cancel().catch(() => {}); throw new TooLargeError('response too large'); }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export async function fetchJson(url, ms = 12000, { maxBytes = 16 * 1024 * 1024 } = {}) {
   const r = await fetch(url, { headers: { 'user-agent': UA, accept: 'application/json' }, signal: AbortSignal.timeout(ms) });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  const text = await r.text();
+  if (!r.ok) { r.body?.cancel().catch(() => {}); throw new Error(`HTTP ${r.status}`); }
+  const text = await readAll(r, maxBytes);
   try { return JSON.parse(text); } catch { throw new Error('not JSON'); }
 }
 

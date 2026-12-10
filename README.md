@@ -1,7 +1,54 @@
 # {GNOSIS}
 
+Exposure intelligence by Infinitum Corporation: passive, public checks of a domain's website/TLS, email
+impersonation, DNS and certificate surface ("know yourself") plus narrative exposure ("know the enemy"),
+graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies; Node 20+.
+
+## Run
+- `npm start` - server on `PORT` (default 8787). Configuration: see `.env.example`.
+- `npm test` - unit tests (no network; AI providers are mocked).
+- `npm run scan -- example.com` - one scan from the command line (needs network). Input may be a URL or an
+  internationalized name (`münchen.de` is scanned as `xn--mnchen-3ya.de`); bad input, or a name with no
+  DNS records at all (typo, lapsed domain), is refused (HTTP 400; CLI exit code 2), as are IP addresses and
+  special-use names (`.local`, `.internal`, `.arpa`, `.onion`, `.alt`, ...). The server answers `GET` and `HEAD` only
+  (`HEAD` is refused on `/api/scan` and `/api/seal` so it cannot start a scan).
+- `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
+- Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
+  `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log, no analytics, no public seals).
+- Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
+  `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
+  signed by another key, or a link that could not be read (truncated or garbled).
+  Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
+  `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
+
+## Data sources (what a scan contacts)
+- DNS: Cloudflare and Google DNS-over-HTTPS, then the system resolver. Subdomains inherit CAA, NS and
+  DMARC from their parent zone when they publish none of their own.
+- The scanned site itself: TLS on 443, `http://` (redirect check), the home page headers and
+  `/.well-known/security.txt` (on `www.<domain>` when the bare name has no address). TLS 1.0/1.1-only
+  servers are detected (a version-mismatch handshake is retried with legacy versions). Every hop is checked against private address space (SSRF guard); the TLS
+  connection and every website request re-check the address they dial (DNS-rebinding guard). Headers count only when they protect: CSP needs
+  `default-src` or `script-src` without a bare `'unsafe-inline'` (a nonce, hash or `'strict-dynamic'` is fine), `X-Content-Type-Options` must be `nosniff`, `Referrer-Policy` must not be `unsafe-url` or `no-referrer-when-downgrade`, framing needs
+  `X-Frame-Options: DENY|SAMEORIGIN` or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
+  CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only).
+  `security.txt` counts only with a `Contact:` line; an HTML page at that path (soft 404) does not.
+  When the home page redirects to another site, an info finding names it (the headers are that site's).
+  A home page or security.txt answering 403/429/5xx (bot protection, rate limit, outage) is reported as
+  unreadable, not scored. An untrusted certificate is reported with its reason in plain words (expired,
+  does not cover the hostname, missing intermediate, self-signed).
+- Mail: when `_mta-sts` is published and the domain has MX hosts, the policy at
+  `https://mta-sts.<domain>/.well-known/mta-sts.txt` is fetched the way a sending server does (valid
+  certificate, no redirects, HTTP 200). Only `mode: enforce` covering every MX passes; `testing`, `none`, or an
+  unreadable policy is a warning. A DMARC record without a valid `p=` is a fail; a `rua=` that is a bare
+  address rather than a `mailto:` URI is a warning (receivers send no reports to it).
+- AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
+- Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
+- Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage" or a silently missing check; a query GDELT refuses is reported as such, not as a timeout). AI summary: the configured LLM providers (below).
+- `GNOSIS_OFFLINE=1` skips CT, GDELT and AI and uses only the system resolver for DNS.
+
+
 ## Google free AI (Gemini free tier)
-When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-language `aiSummary` written by Google's Gemini API free tier (key from the AI Studio project on theinfinitumcorp@gmail.com; see `.env.example`). Models are chosen automatically ("auto/best"): the model list is fetched and cached ~6 h, ranked by tier, and on 429/403/404/5xx/timeout the next model is tried. With no key, or on any failure, the scan is returned unchanged.
+When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-language `aiSummary` written by Google's Gemini API free tier (key from the AI Studio project on theinfinitumcorp@gmail.com; see `.env.example`). Models are chosen automatically ("auto/best"): the model list is fetched and cached ~6 h, ranked by tier, and on 429/403/404/5xx/timeout the next model is tried. With no key, on any failure, or when the summary takes longer than `GNOSIS_AI_SUMMARY_MS` (default 30 s), the scan is returned unchanged.
 
 - The key stays on the server; clients never hold it.
 - Only the public scan result is sent. Never send end-to-end-encrypted content or keys to a model. The free tier lets Google use prompts to improve its products.
@@ -10,7 +57,7 @@ When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-lang
 
 ## Add any LLM (by configuration only)
 Set `AI_PROVIDERS_JSON` (or point `AI_PROVIDERS_FILE` at a JSON file) to an array of providers. No code change needed. Fields: `name`, `kind` (`openai` = any OpenAI-compatible server, `anthropic` = Messages API, `gemini` = the Google provider), `baseUrl`, `apiKeyEnv` (the NAME of the env var holding the key), `smart` / `fast` (list tried in order, or `"auto"` to discover via `GET /models`), `priority` (Google is 10; lower runs first; default 50), optional `headers` (no secrets) and `enabled`.
-Keys are never stored in the JSON: an entry with a literal key, a secret header, or credentials in the URL is rejected, and a bad entry is skipped with one warning. Failover and cool-downs match the Google provider (429/5xx/timeout moves on; zero-quota cools 24 h). `AI_PROVIDER_ORDER=google,mistral` overrides priority. If every provider fails, the scan is returned unchanged.
+Keys are never stored in the JSON: an entry with a literal key, a credential-named header (`Authorization`, `Cookie`, anything with key, token, secret or password in its name), or credentials in the URL is rejected, and a bad entry is skipped with one warning. Failover and cool-downs match the Google provider (429/5xx/timeout moves on; zero-quota cools 24 h). `AI_PROVIDER_ORDER=google,mistral` overrides priority. If every provider fails, the scan is returned unchanged.
 
 ```json
 [

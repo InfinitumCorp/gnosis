@@ -14,7 +14,7 @@ export function userinfoUrl(env = process.env) {
 
 export async function whoIs(req, { fetchImpl = fetch, env = process.env } = {}) {
   const h = String(req.headers.authorization || '');
-  const m = h.match(/^Bearer\s+([A-Za-z0-9._~+/=-]{20,4096})$/);
+  const m = h.match(/^Bearer\s+([A-Za-z0-9._~+/=-]{20,4096})$/i); // the scheme name is case-insensitive (RFC 7235)
   if (!m) return null;
   const key = createHash('sha256').update(m[1]).digest('hex');
   const hit = cache.get(key);
@@ -25,7 +25,12 @@ export async function whoIs(req, { fetchImpl = fetch, env = process.env } = {}) 
     const u = await r.json();
     if (!u?.sub) return null;
     const profile = { sub: u.sub, cid: u.cid || null, email: u.email || null, name: u.name || u.preferred_username || null };
-    cache.set(key, { at: Date.now(), profile });
+    const now = Date.now();
+    if (cache.size >= 5000) { // bound memory: drop expired entries, then the oldest
+      for (const [k, v] of cache) if (now - v.at >= TTL) cache.delete(k);
+      for (const k of cache.keys()) { if (cache.size < 5000) break; cache.delete(k); }
+    }
+    cache.set(key, { at: now, profile });
     return profile;
   } catch { return null; }
 }

@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import { handle, allow, refund, scanLimit, _sizesForTests } from '../server.js';
+
+function rawRequest(port, text) {
+  return new Promise((resolve, reject) => {
+    const c = net.connect(port, '127.0.0.1', () => c.write(text));
+    let buf = '';
+    c.on('data', (d) => { buf += d; });
+    c.on('end', () => resolve(buf));
+    c.on('error', reject);
+  });
+}
+
+test('a malformed absolute-form request URL gets 400 instead of crashing the server', async () => {
+  const srv = http.createServer(handle);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const out = await rawRequest(srv.address().port, 'GET http://[bad HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+    assert.match(out.split('\r\n')[0], /^HTTP\/1\.1 400/);
+  } finally { srv.close(); }
+});
+
+test('405 answers carry Allow; HEAD /api/scan is refused instead of running a scan', async () => {
+  const srv = http.createServer(handle);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const post = await fetch(`http://127.0.0.1:${port}/api/health`, { method: 'POST' });
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.get('allow'), 'GET, HEAD');
+    const head = await fetch(`http://127.0.0.1:${port}/api/scan?domain=example.org`, { method: 'HEAD' });
+    assert.equal(head.status, 405);
+    assert.equal(head.headers.get('allow'), 'GET');
+    const ok = await fetch(`http://127.0.0.1:${port}/api/health`, { method: 'HEAD' });
+    assert.equal(ok.status, 200);
+  } finally { srv.close(); }
+});
+
+test('rate-limit memory stays bounded and expired clients are swept', () => {
+  const t0 = 1e12;
+  for (let i = 0; i < 10050; i++) allow(`flood-${i}`, 12, t0);
+  assert.ok(_sizesForTests().hits <= 10000);
+  allow('late', 12, t0 + 3600001 + 60000);
+  assert.equal(_sizesForTests().hits, 1);
+});
+
+test('readCapped stops reading an endless body at the cap', async () => {
+  const { readCapped } = await import('../src/scan/web.js');
+  let pulls = 0;
+  const body = new ReadableStream({ pull(c) { pulls++; c.enqueue(new TextEncoder().encode('Contact: x\n'.repeat(100))); } });
+  const text = await readCapped(new Response(body), 5000);
+  assert.equal(text.length, 5000);
+  assert.ok(pulls < 50);
+  assert.equal(await readCapped(new Response('Contact: mailto:a@b.c'), 5000), 'Contact: mailto:a@b.c');
+});
+
+test('CT summary ignores look-alike domains that merely end with the same letters', async () => {
+  const { summarizeCt } = await import('../src/scan/ct.js');
+  const s = summarizeCt([
+    { name_value: 'www.acme.com\nnotacme.com\ndev.notacme.com', not_after: '2999-01-01T00:00:00' },
+    { name_value: '*.acme.com', not_after: '2999-01-01T00:00:00' },
+  ], 'acme.com', 0);
+  assert.equal(s.total, 1);
+  assert.deepEqual(s.sample, ['www.acme.com']);
+  assert.deepEqual(s.risky, []);
+});
+
+test('DMARC pct: absent or malformed means 100', async () => {
+  const { dmarcPct } = await import('../src/scan/email.js');
+  assert.equal(dmarcPct(undefined), 100);
+  assert.equal(dmarcPct('abc'), 100);
+  assert.equal(dmarcPct('150'), 100);
+  assert.equal(dmarcPct('25'), 25);
+  assert.equal(dmarcPct('0'), 0);
+});
+
+test('clientIp trusts only the configured proxy header', async () => {
+  const { clientIp } = await import('../server.js');
+  const req = { headers: { 'cf-connecting-ip': '1.1.1.1', 'x-forwarded-for': '2.2.2.2, 10.0.0.1' }, socket: { remoteAddress: '3.3.3.3' } };
+  assert.equal(clientIp(req, undefined), '1.1.1.1');
+  assert.equal(clientIp(req, 'cloudflare'), '1.1.1.1');
+  assert.equal(clientIp(req, 'xff'), '2.2.2.2');
+  assert.equal(clientIp(req, 'none'), '3.3.3.3');
+  assert.equal(clientIp({ headers: {}, socket: { remoteAddress: '3.3.3.3' } }, 'cloudflare'), '3.3.3.3');
+});
+
+test('readAll returns small bodies and refuses oversized ones', async () => {
+  const { readAll, TooLargeError } = await import('../src/scan/util.js');
+  assert.equal(await readAll(new Response('{"a":1}'), 100), '{"a":1}');
+  await assert.rejects(readAll(new Response('x'.repeat(200)), 100), TooLargeError);
+  const declared = new Response('tiny', { headers: { 'content-length': '999999' } });
+  await assert.rejects(readAll(declared, 100), TooLargeError);
+  const stream = new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(64)); } }); // endless
+  await assert.rejects(readAll(new Response(stream), 1000), TooLargeError);
+});
+
+test('hstsMaxAge accepts quoted values and spacing (RFC 6797)', async () => {
+  const { hstsMaxAge } = await import('../src/scan/web.js');
+  assert.equal(hstsMaxAge('max-age=31536000; includeSubDomains'), 31536000);
+  assert.equal(hstsMaxAge('max-age="31536000"'), 31536000);
+  assert.equal(hstsMaxAge('includeSubDomains; Max-Age = 600'), 600);
+  assert.equal(hstsMaxAge('preload'), 0);
+  assert.equal(hstsMaxAge(null), 0);
+});
+
+test('securityTxtStatus needs Contact and flags a past Expires (RFC 9116)', async () => {
+  const { securityTxtStatus } = await import('../src/scan/web.js');
+  const now = Date.parse('2026-12-10T00:00:00Z');
+  assert.equal(securityTxtStatus('Contact: mailto:s@x.com\nExpires: 2027-06-01T00:00:00.000Z\n', now), 'ok');
+  assert.equal(securityTxtStatus('Contact: mailto:s@x.com\r\nExpires: 2025-01-01T00:00:00Z\r\n', now), 'expired');
+  assert.equal(securityTxtStatus('contact: https://x.com/sec\n', now), 'ok', 'no Expires is not held against it');
+  assert.equal(securityTxtStatus('Contact: x\nExpires: soon\n', now), 'ok', 'unparseable Expires ignored');
+  assert.equal(securityTxtStatus('<html>hello</html>', now), 'missing');
+  assert.equal(securityTxtStatus(null, now), 'missing');
+  const soft404 = '<!doctype html>\n<html><body>\nContact: our sales team\n</body></html>';
+  assert.equal(securityTxtStatus(soft404, now, 'text/html; charset=utf-8'), 'missing', 'HTML page with a Contact line is not a security.txt');
+  assert.equal(securityTxtStatus('Contact: mailto:s@x.com\n', now, 'text/html'), 'ok', 'plain file mislabeled as HTML still counts');
+});
+
+test('a hung scan section is cut off and reported, not left holding the request', async () => {
+  const { settle } = await import('../src/scan/index.js');
+  const t = Date.now();
+  const r = await settle('narrative', new Promise(() => {}), 20);
+  assert.ok(Date.now() - t < 1000);
+  assert.equal(r.findings[0].id, 'narrative.error');
+  assert.match(r.findings[0].detail, /timed out/);
+  assert.deepEqual(await settle('dns', Promise.resolve({ findings: [], facts: 1 })), { findings: [], facts: 1 });
+});
+
+test('website requests: private IP literals refused; responses become standard Response objects', async () => {
+  const { request } = await import('../src/scan/web.js');
+  await assert.rejects(request('http://127.0.0.1:9/'), /non-public/);
+  await assert.rejects(request('http://[::1]:9/'), /non-public/);
+  await assert.rejects(request('ftp://example.org/'), /unsupported/);
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/r') { res.writeHead(301, { location: 'https://x.example/' }); return res.end(); }
+    if (req.url === '/empty') { res.writeHead(204); return res.end(); }
+    if (req.url === '/slow') { res.writeHead(200); res.write('a'); return; } // never ends
+    res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['a=1', 'b=2'] }); res.end('Contact: mailto:s@x.com\n');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const anyLookup = (h, o, cb) => (typeof o === 'function' ? o : cb)(null, '127.0.0.1', 4);
+  try {
+    const ok = await request(`${base}/`, { lookup: anyLookup });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('content-type'), 'text/plain');
+    assert.match(await ok.text(), /^Contact:/);
+    const redir = await request(`${base}/r`, { lookup: anyLookup });
+    assert.equal(redir.status, 301);
+    assert.equal(redir.headers.get('location'), 'https://x.example/');
+    assert.equal((await request(`${base}/empty`, { lookup: anyLookup })).body, null);
+    const slow = await request(`${base}/slow`, { lookup: anyLookup, timeoutMs: 300 });
+    await assert.rejects(slow.text());
+  } finally { srv.closeAllConnections?.(); srv.close(); }
+});
+
+test('a refused scan (bad input) gives its rate-limit slot back', () => {
+  const now = Date.now();
+  for (let i = 0; i < 3; i++) assert.equal(allow('refund-ip', 3, now), true);
+  assert.equal(allow('refund-ip', 3, now), false);
+  refund('refund-ip');
+  assert.equal(allow('refund-ip', 3, now), true);
+  refund('nobody-ip'); // no entry: no-op
+});
+
+test('GNOSIS_SCANS_PER_HOUR: malformed values fall back to 12 instead of disabling the limit', () => {
+  assert.equal(scanLimit(undefined), 12);
+  assert.equal(scanLimit(''), 12);
+  assert.equal(scanLimit('abc'), 12);
+  assert.equal(scanLimit('-5'), 12);
+  assert.equal(scanLimit('2.5'), 12);
+  assert.equal(scanLimit('30'), 30);
+  assert.equal(scanLimit('0'), 0);
+});
