@@ -106,7 +106,7 @@ export function refund(ip) {
   if (list?.length) list.pop();
 }
 
-// A seal vouches for a grade. A scan where no check completed has no overall score (grade '–'):
+// A seal vouches for a grade. A scan where no check completed has no overall score (grade 'â€“'):
 // a signed, embeddable badge saying so would look like an endorsement, so none is issued.
 export const sealable = (scan) => Number.isFinite(scan?.overall?.score);
 

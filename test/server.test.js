@@ -200,7 +200,7 @@ test('publicOrigin: seal links never get a double slash; junk falls back to loca
 test('sealable: no seal for a scan that graded nothing (overall score null)', () => {
   assert.equal(sealable({ overall: { score: 72, grade: 'C' } }), true);
   assert.equal(sealable({ overall: { score: 0, grade: 'F' } }), true);
-  assert.equal(sealable({ overall: { score: null, grade: '–' } }), false);
+  assert.equal(sealable({ overall: { score: null, grade: 'â€“' } }), false);
   assert.equal(sealable({}), false);
   assert.equal(sealable(null), false);
 });
