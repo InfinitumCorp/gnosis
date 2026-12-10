@@ -104,6 +104,11 @@ test('hstsMaxAge accepts quoted values and spacing (RFC 6797)', async () => {
   assert.equal(hstsMaxAge('includeSubDomains; Max-Age = 600'), 600);
   assert.equal(hstsMaxAge('preload'), 0);
   assert.equal(hstsMaxAge(null), 0);
+  assert.equal(hstsMaxAge('includeSubDomains, max-age=31536000'), 0, 'only the first header counts (RFC 6797 8.1)');
+  assert.equal(hstsMaxAge('max-age=600, max-age=31536000'), 600);
+  assert.equal(hstsMaxAge('max-age=31536000abc'), 0, 'not delta-seconds');
+  assert.equal(hstsMaxAge('max-age="600'), 0, 'unterminated quote');
+  assert.equal(hstsMaxAge('max-age=31536000 ; preload'), 31536000);
 });
 
 test('securityTxtStatus needs Contact and flags a past Expires (RFC 9116)', async () => {

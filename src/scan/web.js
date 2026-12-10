@@ -173,7 +173,9 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
 export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || ''));
 
 // HSTS max-age in seconds (RFC 6797 6.1.1: the value may be quoted, the directive name is case-insensitive).
-export const hstsMaxAge = (v) => Number((String(v || '').match(/(?:^|;)\s*max-age\s*=\s*"?(\d+)"?/i) || [])[1] || 0);
+// Only the first header counts (8.1; several arrive comma-joined), so 'includeSubDomains, max-age=31536000'
+// has no max-age, and the value must be all digits ('max-age=31536000abc' is not a delta-seconds).
+export const hstsMaxAge = (v) => Number((String(v || '').split(',')[0].match(/(?:^|;)\s*max-age\s*=\s*(?:"(\d+)"|(\d+))\s*(?:;|$)/i) || []).slice(1).find(Boolean) || 0);
 
 // Why browsers would ignore this Strict-Transport-Security value, or null. Only the first header counts
 // (RFC 6797 8.1; several arrive comma-joined), and a directive may appear only once (6.1), so
