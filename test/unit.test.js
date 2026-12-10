@@ -840,3 +840,17 @@ test('mtaStsRecordId requires a valid id= (RFC 8461 3.1); a record without one i
   assert.equal(mtaStsRecordId('v=STSv1; xid=abc'), null);
   assert.equal(mtaStsRecordId(null), null);
 });
+
+test('isMtaStsRecord / isTlsRptRecord need the version then ";" or the end (RFC 8461 3.1, RFC 8460 3)', async () => {
+  const { isMtaStsRecord, isTlsRptRecord } = await import('../src/scan/email.js');
+  assert.equal(isMtaStsRecord('v=STSv1; id=abc'), true);
+  assert.equal(isMtaStsRecord('v=STSv1 ;id=abc'), true);
+  assert.equal(isMtaStsRecord('v=STSv1'), true);
+  assert.equal(isMtaStsRecord('v=STSv1.0; id=abc'), false);
+  assert.equal(isMtaStsRecord('v=STSv1-x; id=abc'), false);
+  assert.equal(isMtaStsRecord('v=spf1 -all'), false);
+  assert.equal(isTlsRptRecord('v=TLSRPTv1; rua=mailto:a@b.test'), true);
+  assert.equal(isTlsRptRecord('v=TLSRPTv1;rua=mailto:a@b.test'), true);
+  assert.equal(isTlsRptRecord('v=TLSRPTv1.1; rua=mailto:a@b.test'), false);
+  assert.equal(isTlsRptRecord('v=TLSRPTv1-test; rua=mailto:a@b.test'), false);
+});

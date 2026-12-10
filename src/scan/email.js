@@ -139,6 +139,12 @@ export function parseMtaStsPolicy(body) {
   return { mode, mx: kv.mx, maxAge: Number(kv.max_age) || null };
 }
 
+// TXT records that are an _mta-sts / _smtp._tls record: the version must be followed by optional
+// spaces and ';' (or the end), per the ABNF of RFC 8461 3.1 and RFC 8460 3. 'v=STSv1.0' or
+// 'v=TLSRPTv1-x' is not a record, and senders ignore it.
+export const isMtaStsRecord = (r) => /^v=STSv1[ \t]*(;|$)/i.test(String(r));
+export const isTlsRptRecord = (r) => /^v=TLSRPTv1[ \t]*(;|$)/i.test(String(r));
+
 // The id= of an _mta-sts TXT record (RFC 8461 3.1: sts-id = "id=" 1*32(ALPHA / DIGIT), REQUIRED), or null
 // when it is missing or malformed. Senders treat a record without a valid id as no MTA-STS policy at all.
 export function mtaStsRecordId(r) {
@@ -232,12 +238,12 @@ export async function scanEmail(domain) {
   const validPolicy = (v) => ['none', 'quarantine', 'reject'].includes(String(v || '').toLowerCase());
   const dmarcTag = inherited && validPolicy(dmarcTags?.sp) ? 'sp' : 'p';
   const dmarcRejectsAll = Boolean(dmarcTags) && String(dmarcTags[dmarcTag] || '').toLowerCase() === 'reject' && dmarcPct(dmarcTags.pct) === 100;
-  const mtaSts = stsTxt ? stsTxt.find((r) => /^v=STSv1\b/i.test(r)) || null : undefined;
+  const mtaSts = stsTxt ? stsTxt.find(isMtaStsRecord) || null : undefined;
   // RFC 8461 3.1: more than one STSv1 record means senders assume no MTA-STS policy at all.
-  const stsCount = stsTxt ? stsTxt.filter((r) => /^v=STSv1\b/i.test(r)).length : 0;
-  const tlsRpt = rptTxt ? rptTxt.find((r) => /^v=TLSRPTv1\b/i.test(r)) || null : undefined;
+  const stsCount = stsTxt ? stsTxt.filter(isMtaStsRecord).length : 0;
+  const tlsRpt = rptTxt ? rptTxt.find(isTlsRptRecord) || null : undefined;
   // RFC 8460 3: unless exactly one v=TLSRPTv1 record remains, senders assume no TLS-RPT at all.
-  const rptCount = rptTxt ? rptTxt.filter((r) => /^v=TLSRPTv1\b/i.test(r)).length : 0;
+  const rptCount = rptTxt ? rptTxt.filter(isTlsRptRecord).length : 0;
 
   if (!spfRecords) {
     out.push(unknown('mail.spf', 'Sender policy (SPF)'));
