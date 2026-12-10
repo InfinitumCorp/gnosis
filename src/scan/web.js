@@ -232,7 +232,12 @@ export function framingRestricted(xfo, csp) {
   // A bare scheme (https:) or a scheme-wide wildcard (https://*) lets any site of that scheme frame the page.
   const anySite = (src) => src === '*' || /^[a-z][a-z0-9+.-]*:(\/\/\*(:\*)?\/?)?$/i.test(src);
   if (fa.length) return fa.some((m) => !(m[1] || '').trim().split(/\s+/).some(anySite));
-  return /^\s*(deny|sameorigin)\s*(,|$)/i.test(String(xfo || ''));
+  // HTML 'check a navigation response's adherence to X-Frame-Options': the comma-split values form a
+  // set; several distinct values block framing when any is deny, sameorigin or allowall, else allow it.
+  if (xfo == null) return false;
+  const set = new Set(String(xfo).split(',').map((t) => t.trim().toLowerCase()));
+  if (set.size > 1) return ['deny', 'sameorigin', 'allowall'].some((t) => set.has(t));
+  return set.has('deny') || set.has('sameorigin');
 }
 
 // security.txt (RFC 9116): 'ok' with a Contact line, 'expired' when its Expires date has passed,

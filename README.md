@@ -31,7 +31,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   servers are detected (a version-mismatch handshake is retried with legacy versions). Every hop is checked against private address space (SSRF guard); the TLS
   connection and every website request re-check the address they dial (DNS-rebinding guard). Headers count only when they protect: CSP needs
   `default-src` or `script-src` without a bare `'unsafe-inline'` (a nonce, hash or `'strict-dynamic'` is fine), `X-Content-Type-Options` must be `nosniff`, `Referrer-Policy` must not be `unsafe-url` or `no-referrer-when-downgrade`, framing needs
-  `X-Frame-Options: DENY|SAMEORIGIN` or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
+  `X-Frame-Options: DENY|SAMEORIGIN` (several distinct values block framing when any is DENY, SAMEORIGIN or ALLOWALL, per the HTML spec) or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
   CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only); a critical-flagged property with a tag CAs do not know forbids all issuance (RFC 8659 4.1) and is reported as such.
   `security.txt` counts only with a `Contact:` line; an HTML page at that path (soft 404) does not.
   When the home page redirects to another site, an info finding names it (the headers are that site's).

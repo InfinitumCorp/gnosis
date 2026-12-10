@@ -364,6 +364,12 @@ test('clickjacking protection needs XFO DENY/SAMEORIGIN or a non-wildcard frame-
   assert.equal(framingRestricted('sameorigin', null), true);
   assert.equal(framingRestricted('ALLOWALL', null), false);
   assert.equal(framingRestricted('ALLOW-FROM https://a.com', null), false);
+  // Several distinct values (repeated headers are comma-joined): blocked if any is deny/sameorigin/allowall.
+  assert.equal(framingRestricted('ALLOW-FROM https://a.com, DENY', null), true);
+  assert.equal(framingRestricted('DENY, SAMEORIGIN', null), true);
+  assert.equal(framingRestricted('DENY, DENY', null), true);
+  assert.equal(framingRestricted('foo, bar', null), false);
+  assert.equal(framingRestricted('', null), false);
   assert.equal(framingRestricted(null, "default-src 'self'; frame-ancestors 'none'"), true);
   assert.equal(framingRestricted(null, 'frame-ancestors *'), false);
   assert.equal(framingRestricted(null, 'frame-ancestors'), true);
