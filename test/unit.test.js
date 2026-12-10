@@ -672,3 +672,13 @@ test('summarizeCt: numbered staging and admin hosts (dev2, staging01, db1) are f
   ], 'acme.com');
   assert.deepEqual(s.risky, ['db1.acme.com', 'dev2.acme.com', 'jenkins-3.acme.com', 'staging01.acme.com']);
 });
+
+test('hstsFinding: max-age=0 switches HSTS off (fail), short is warn, 180+ days passes', async () => {
+  const { hstsFinding } = await import('../src/scan/web.js');
+  assert.equal(hstsFinding('max-age=0').status, 'fail');
+  assert.equal(hstsFinding('includeSubDomains').status, 'fail');
+  assert.equal(hstsFinding('max-age=86400').status, 'warn');
+  assert.match(hstsFinding('max-age=86400').detail, /only 1 days/);
+  assert.equal(hstsFinding('max-age=31536000; includeSubDomains').status, 'pass');
+  assert.equal(hstsFinding('max-age=0').id, 'web.h.strict-transport-security');
+});
