@@ -664,3 +664,11 @@ test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 
   assert.equal(noHttpsFinding('connection refused', 'timed out').status, 'fail');
   assert.match(noHttpsFinding('connection refused').detail, /\(connection refused\)/);
 });
+
+test('summarizeCt: numbered staging and admin hosts (dev2, staging01, db1) are flagged, longer words are not', () => {
+  const s = summarizeCt([
+    { name_value: 'dev2.acme.com\nstaging01.acme.com\ndb1.acme.com\njenkins-3.acme.com', not_after: '2999-01-01T00:00:00' },
+    { name_value: 'developer.acme.com\ntesting.acme.com\nadministration.acme.com\nshop2.acme.com', not_after: '2999-01-01T00:00:00' },
+  ], 'acme.com');
+  assert.deepEqual(s.risky, ['db1.acme.com', 'dev2.acme.com', 'jenkins-3.acme.com', 'staging01.acme.com']);
+});

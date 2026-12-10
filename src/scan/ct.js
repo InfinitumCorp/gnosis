@@ -2,7 +2,8 @@
 // Certificate Transparency logs. Attackers read these logs first; so should you.
 import { fetchJson, finding, readAll, TooLargeError, UA, withTimeout } from './util.js';
 
-const RISKY = /(^|[.-])(dev|test|staging|stage|uat|qa|old|legacy|backup|bak|tmp|temp|admin|internal|vpn|jenkins|gitlab|grafana|kibana|jira|confluence|phpmyadmin|db|sql|ftp|beta|demo|sandbox)([.-]|$)/;
+// A numbered instance (dev2, staging01, db-1, jenkins3) is the same kind of host, so trailing digits count.
+const RISKY = /(^|[.-])(dev|test|staging|stage|uat|qa|old|legacy|backup|bak|tmp|temp|admin|internal|vpn|jenkins|gitlab|grafana|kibana|jira|confluence|phpmyadmin|db|sql|ftp|beta|demo|sandbox)\d*([.-]|$)/;
 
 export function summarizeCt(entries, domain, now = Date.now()) {
   const names = new Map(); // name -> latest not_after
