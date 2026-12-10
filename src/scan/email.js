@@ -21,6 +21,10 @@ export function dmarcPct(v) {
   return v !== undefined && v !== '' && Number.isInteger(n) && n >= 0 && n <= 100 ? n : 100;
 }
 
+// RFC 7208 4.5: an SPF record is exactly "v=spf1" followed by a space or the end; "v=spf1-all" or
+// "v=spf10" are not SPF and receivers ignore them.
+export const isSpfRecord = (r) => /^v=spf1(\s|$)/i.test(String(r));
+
 // A pass-qualified ip4/ip6 range wider than any single network holds (shorter than /8 for IPv4, /12 for
 // IPv6, e.g. ip4:0.0.0.0/0 or the ip4:0.0.0.0/1 + ip4:128.0.0.0/1 pair) lets nearly any server pass SPF,
 // whatever the final all says. Returns the first such term before the all mechanism, or null.
@@ -64,7 +68,7 @@ export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
     if (!target) break;
     const recs = await lookupTxt(target);
     if (!recs) return null;
-    const next = recs.filter((r) => /^v=spf1\b/i.test(r));
+    const next = recs.filter(isSpfRecord);
     via = target;
     // RFC 7208 6.1: a redirect to a domain without exactly one SPF record is a permanent error.
     if (next.length !== 1) return { verdict: 'broken', via };
@@ -99,7 +103,7 @@ export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 
       if (++queries > maxQueries) throw new Error('budget');
       const recs = await lookupTxt(name);
       if (!recs) throw new Error('lookup failed');
-      const next = recs.filter((r) => /^v=spf1\b/i.test(r));
+      const next = recs.filter(isSpfRecord);
       if (next.length === 1) await walk(next[0]);
       else if (broken && include) broken.push(name); // a broken redirect target is judged by resolveSpfVerdict
     }
@@ -193,7 +197,7 @@ export async function scanEmail(domain) {
       : sendsMail ? `Mail is handled by ${[...mx].sort((a, b) => a.priority - b.priority || (a.exchange < b.exchange ? -1 : a.exchange > b.exchange ? 1 : 0)).slice(0, 3).map((m) => m.exchange).join(', ')}${mx.length > 3 ? ', …' : '.'}` : 'No MX record: this domain does not receive email.', null, 0)
     : unknown('mail.mx', 'Mail servers'));
 
-  const spfRecords = rootTxt ? rootTxt.filter((r) => /^v=spf1\b/i.test(r)) : null;
+  const spfRecords = rootTxt ? rootTxt.filter(isSpfRecord) : null;
   const spf = spfRecords?.[0] || null;
   const dmarcAll = dmarcSet ? dmarcSet.records : null;
   // Inherited from a parent: the parent's sp= (subdomain policy) applies, else its p=.

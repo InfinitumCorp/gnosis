@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeDomain, isPublicAddress } from '../src/scan/util.js';
-import { spfVerdict, spfWideRange, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, spfLookupCount } from '../src/scan/email.js';
+import { spfVerdict, spfWideRange, isSpfRecord, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, spfLookupCount } from '../src/scan/email.js';
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
@@ -771,4 +771,9 @@ test('withTimeout rejects with the label after the deadline and passes results t
   assert.equal(await withTimeout(Promise.resolve(7), 50, 'x'), 7);
   await assert.rejects(withTimeout(new Promise(() => {}), 20, 'CT lookup'), /CT lookup timed out/);
   await assert.rejects(withTimeout(Promise.reject(new Error('boom')), 50, 'x'), /boom/);
+});
+
+test('isSpfRecord: "v=spf1" must be followed by a space or the end (RFC 7208 4.5)', () => {
+  for (const r of ['v=spf1 -all', 'v=spf1', 'V=SPF1 mx ~all', 'v=spf1\tmx -all']) assert.equal(isSpfRecord(r), true, r);
+  for (const r of ['v=spf1-all', 'v=spf10 -all', 'v=spf1.0 -all', ' v=spf1 -all', 'spf2.0/pra -all', null]) assert.equal(isSpfRecord(r), false, String(r));
 });
