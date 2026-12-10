@@ -910,6 +910,11 @@ test('hstsFinding: max-age=0 switches HSTS off (fail), short is warn, 180+ days 
   assert.equal(hstsFinding('includeSubDomains').status, 'fail');
   assert.equal(hstsFinding('max-age=86400').status, 'warn');
   assert.match(hstsFinding('max-age=86400').detail, /only 1 days/);
+  // Under a day is not '0 days', and just under 180 days is not rounded up to the bar it misses.
+  assert.match(hstsFinding('max-age=300').detail, /only 300 second\(s\)\./);
+  assert.match(hstsFinding('max-age=7200').detail, /only 2 hour\(s\)\./);
+  assert.match(hstsFinding('max-age=15551999').detail, /only 179 days\./);
+  assert.match(hstsFinding('max-age=15552000').detail, /max-age 180 days/);
   assert.equal(hstsFinding('max-age=31536000; includeSubDomains').status, 'pass');
   assert.equal(hstsFinding('max-age=0').id, 'web.h.strict-transport-security');
   // RFC 6797 6.1: a repeated directive makes the header invalid; only the first header counts (8.1).

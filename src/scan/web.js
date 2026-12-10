@@ -359,15 +359,23 @@ export function securityTxtStatus(body, now = Date.now(), contentType = '') {
 // HSTS for the site (RFC 6797 6.1.1), so it protects nothing.
 // plain: the header came on a plain-HTTP page (the HTTPS home page redirected there), and browsers
 // ignore HSTS received over HTTP (RFC 6797 8.1), so it protects nothing.
+// A max-age as a report reads it. Whole days are rounded down, so 15551999 s (just short of the 180-day bar)
+// is not shown as "only 180 days", and an age under a day is shown in hours or seconds, not "0 days".
+export function hstsAgeText(age) {
+  if (age >= 86400) return `${Math.floor(age / 86400)} days`;
+  if (age >= 3600) return `${Math.floor(age / 3600)} hour(s)`;
+  return `${age} second(s)`;
+}
+
 export function hstsFinding(v, label = 'HSTS', w = 2, { plain = false } = {}) {
   const age = hstsMaxAge(v);
   const id = 'web.h.strict-transport-security';
   if (plain) return finding(id, label, 'fail', 'Sent only on a plain-HTTP page, where browsers ignore it.', 'Keep the home page on HTTPS and send Strict-Transport-Security: max-age=31536000; includeSubDomains there.', w);
   const bad = hstsInvalid(v);
   if (bad) return finding(id, label, 'fail', `Present but invalid (${bad}), so browsers ignore it.`, 'Send one Strict-Transport-Security header: max-age=31536000; includeSubDomains, each directive once.', w);
-  if (age >= 15552000) return finding(id, label, 'pass', `Present (max-age ${Math.round(age / 86400)} days).`, null, w);
+  if (age >= 15552000) return finding(id, label, 'pass', `Present (max-age ${hstsAgeText(age)}).`, null, w);
   if (age === 0) return finding(id, label, 'fail', 'Present but max-age is 0 (or missing), which tells browsers to drop HSTS for this site.', 'Send Strict-Transport-Security: max-age=31536000; includeSubDomains.', w);
-  return finding(id, label, 'warn', `Present but max-age is only ${Math.round(age / 86400)} days.`, 'Raise max-age to at least 180 days.', w);
+  return finding(id, label, 'warn', `Present but max-age is only ${hstsAgeText(age)}.`, 'Raise max-age to at least 180 days.', w);
 }
 
 export const HEADER_CHECKS = [

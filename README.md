@@ -39,7 +39,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   graded a fail too (browsers ignore HSTS over HTTP, RFC 6797 8.1).
   An HSTS header with a repeated directive (`max-age=31536000; max-age=0`) is invalid and ignored by
   browsers (RFC 6797 6.1), so it is a fail too. Only the first of several HSTS headers is read, and a
-  max-age that is not all digits (`max-age=31536000abc`) counts as missing.
+  max-age that is not all digits (`max-age=31536000abc`) counts as missing. A max-age is reported in whole days rounded down
+  (or hours/seconds under a day), so one just short of the 180-day pass mark never reads as 180 days.
   A home page or security.txt answering 403/429/5xx (bot protection, rate limit, outage) is reported as
   unreadable, not scored. An untrusted certificate is reported with its reason in plain words (expired,
   does not cover the hostname, missing intermediate, self-signed).
