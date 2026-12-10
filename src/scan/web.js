@@ -290,6 +290,24 @@ export function cspAllowsInlineScripts(v) {
   return !String(v || '').split(',').some(blocks);
 }
 
+// Does the CSP let an injected <script src> load from any site? It does when the effective directive
+// (script-src-elem, else script-src, else default-src) holds a wildcard: *, a bare http:/https:/data:
+// scheme or http(s)://*. 'strict-dynamic' makes browsers ignore host and scheme sources, so it does not.
+// Every policy is enforced, so one policy without such a wildcard is enough.
+export function cspAllowsAnyScriptHost(v) {
+  const wild = (x) => x === '*' || /^(https?|data):$/.test(x) || /^https?:\/\/\*(:\*)?\/?$/.test(x);
+  const blocks = (policy) => {
+    const dirs = policy.split(';').map((d) => d.trim().split(/\s+/)).filter((d) => d[0]);
+    const find = (n) => dirs.find((d) => d[0].toLowerCase() === n);
+    const d = find('script-src-elem') || find('script-src') || find('default-src');
+    if (!d) return false;
+    const src = d.slice(1).map((x) => x.toLowerCase());
+    return src.includes("'strict-dynamic'") || !src.some(wild);
+  };
+  // A policy with no script directive at all is cspRestrictsScripts' finding, not a wildcard.
+  return cspRestrictsScripts(v) && !String(v || '').split(',').some(blocks);
+}
+
 // Clickjacking protection: X-Frame-Options DENY or SAMEORIGIN (browsers ignore ALLOW-FROM and anything
 // else), or a CSP frame-ancestors directive that does not allow every site (*, https:, https://*).
 // When CSP has frame-ancestors, browsers use it and ignore X-Frame-Options.
@@ -440,6 +458,10 @@ export async function scanWeb(domain) {
         }
         if (name === 'content-security-policy' && v && cspAllowsInlineScripts(v)) {
           out.push(finding(`web.h.${name}`, label, 'warn', "The CSP allows 'unsafe-inline' scripts without a nonce or hash, so injected inline scripts still run.", "Replace 'unsafe-inline' in script-src with nonces or hashes.", w));
+          continue;
+        }
+        if (name === 'content-security-policy' && v && cspAllowsAnyScriptHost(v)) {
+          out.push(finding(`web.h.${name}`, label, 'warn', 'The CSP lets scripts load from any site (a wildcard such as *, https: or data: in script-src or default-src), so an injected script tag still runs.', "List the script hosts you use instead of a wildcard, e.g. script-src 'self' https://cdn.example.com.", w));
           continue;
         }
         if (name === 'x-content-type-options' && v && !nosniffEnabled(v)) {

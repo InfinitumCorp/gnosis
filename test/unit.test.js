@@ -633,6 +633,22 @@ test("cspAllowsInlineScripts: 'unsafe-inline' without nonce/hash/strict-dynamic 
   assert.equal(cspAllowsInlineScripts("SCRIPT-SRC 'self' 'UNSAFE-INLINE'"), true);
 });
 
+test('cspAllowsAnyScriptHost: a wildcard script source lets an injected <script src> load from any site', async () => {
+  const { cspAllowsAnyScriptHost } = await import('../src/scan/web.js');
+  assert.equal(cspAllowsAnyScriptHost("default-src 'self'"), false);
+  assert.equal(cspAllowsAnyScriptHost('default-src *'), true);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'self' https:"), true);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'self' data:"), true);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'self' https://*"), true);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'self' https://*.example.com"), false);
+  assert.equal(cspAllowsAnyScriptHost("default-src *; script-src 'self'"), false);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'self'; script-src-elem *"), true);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'nonce-abc' 'strict-dynamic' https: *"), false);
+  assert.equal(cspAllowsAnyScriptHost("default-src *, script-src 'self'"), false);
+  assert.equal(cspAllowsAnyScriptHost("frame-ancestors 'none'"), false);
+  assert.equal(cspAllowsAnyScriptHost('DEFAULT-SRC HTTPS:'), true);
+});
+
 test('scanEmail TLS-RPT: a record without rua= is not "enabled" (mocked DoH)', async () => {
   const { scanEmail } = await import('../src/scan/email.js');
   const txt = { '_smtp._tls.norua.test': ['v=TLSRPTv1;'], '_smtp._tls.rua.test': ['v=TLSRPTv1; rua=mailto:tls@rua.test'], '_smtp._tls.two.test': ['v=TLSRPTv1; rua=mailto:a@two.test', 'v=TLSRPTv1; rua=mailto:b@two.test'] };
