@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeDomain, isPublicAddress } from '../src/scan/util.js';
-import { spfVerdict, spfWideRange, isSpfRecord, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, spfLookupCount } from '../src/scan/email.js';
+import { spfVerdict, spfWideRange, isSpfRecord, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, isDmarcRecord, spfLookupCount } from '../src/scan/email.js';
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
@@ -240,6 +240,11 @@ test('SPF redirect= is followed when the record has no all mechanism (RFC 7208 6
   assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=none.example.com', lookup), { verdict: 'broken', via: 'none.example.com' });
   assert.equal(await resolveSpfVerdict('v=spf1 redirect=down.example.com', lookup), null);
   assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=loop.example.com', lookup), { verdict: 'neutral', via: 'loop.example.com' }); // bounded
+});
+
+test('isDmarcRecord: whitespace around = is allowed (RFC 7489 6.4); DMARC10 / DMARC1x are not DMARC', () => {
+  for (const r of ['v=DMARC1; p=reject', 'v = DMARC1; p=reject', 'V=dmarc1;p=none', 'v=DMARC1', 'v=DMARC1 ;p=none']) assert.equal(isDmarcRecord(r), true, r);
+  for (const r of ['v=DMARC10; p=reject', 'v=DMARC1x', 'v=spf1 -all', ' p=reject; v=DMARC1', '']) assert.equal(isDmarcRecord(r), false, r);
 });
 
 test('findDmarc climbs to the parent domain and never asks the bare TLD', async () => {

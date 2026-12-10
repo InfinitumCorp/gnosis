@@ -178,6 +178,10 @@ export function mxStatus(answers) {
   return { sendsMail: mx.length > 0, nullMx: (answers || []).length > 0 && mx.length === 0, mx };
 }
 
+// RFC 7489 6.4: a DMARC record starts with the v tag, whitespace allowed around '=' ("v = DMARC1; p=reject"),
+// and DMARC1 is followed by ';', whitespace or the end; "v=DMARC10" or "v=DMARC1x" are not DMARC.
+export const isDmarcRecord = (r) => /^v[ \t]*=[ \t]*DMARC1([ \t;]|$)/i.test(String(r));
+
 // Relevant DMARC record set: _dmarc.<domain>, else the nearest parent's (RFC 7489 6.6.3 organizational
 // domain, done as the DMARCbis tree walk since we carry no public suffix list; the bare TLD is never asked).
 // Returns { records, at } (at = the domain whose _dmarc answered, null when none did) or null when a
@@ -188,7 +192,7 @@ export async function findDmarc(domain, lookupTxt = txt) {
     const name = labels.slice(i).join('.');
     const recs = await lookupTxt(`_dmarc.${name}`);
     if (!recs) return null;
-    const records = recs.filter((r) => /^v=DMARC1\b/i.test(r));
+    const records = recs.filter(isDmarcRecord);
     if (records.length) return { records, at: name };
   }
   return { records: [], at: null };
