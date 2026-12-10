@@ -60,10 +60,26 @@ export function spfRedirect(spf) {
   return target && !target.includes('%') && /^[a-z0-9_.-]+$/.test(target) ? target : null;
 }
 
+// RFC 7208 6: redirect= and exp= may each appear once; a record repeating either makes check_host() end
+// in a permanent error, so SPF protects nothing (whatever the all says). Returns the repeated modifier or null.
+export function spfDuplicateModifier(spf) {
+  const seen = new Set();
+  for (const t of String(spf || '').trim().split(/\s+/)) {
+    const m = t.match(/^(redirect|exp)=/i);
+    if (!m) continue;
+    const k = m[1].toLowerCase();
+    if (seen.has(k)) return k;
+    seen.add(k);
+  }
+  return null;
+}
+
 // Follow up to `hops` SPF redirects. Returns { verdict, via } where via is the last redirect target,
 // or null when a redirect target could not be looked up.
 export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
   let rec = spf, via = null;
+  const dup = spfDuplicateModifier(spf);
+  if (dup) return { verdict: 'dupmod', via, mod: dup };
   // Mechanisms before a redirect are evaluated first, so a wide range there authorizes everyone too.
   const wide = spfWideRange(spf);
   if (wide) return { verdict: 'wide', via, wide };
@@ -77,6 +93,8 @@ export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
     // RFC 7208 6.1: a redirect to a domain without exactly one SPF record is a permanent error.
     if (next.length !== 1) return { verdict: 'broken', via };
     rec = next[0];
+    const d = spfDuplicateModifier(rec);
+    if (d) return { verdict: 'dupmod', via, mod: d };
   }
   const w = spfWideRange(rec);
   return w ? { verdict: 'wide', via, wide: w } : { verdict: spfVerdict(rec), via };
@@ -278,6 +296,7 @@ export async function scanEmail(domain) {
     const via = r?.via ? ` (via redirect to ${r.via})` : '';
     const map = {
       unknown: ['info', 'SPF redirects to another domain whose record could not be looked up right now.', null, 0],
+      dupmod: ['fail', `The SPF record${via ? ` at ${r?.via}` : ''} contains ${r?.mod}= more than once, so receivers treat SPF as a permanent error and it protects nothing.`, `Keep a single ${r?.mod}= in the record.`, 2],
       broken: ['fail', `SPF redirects to ${r?.via}, which does not publish exactly one SPF record, so receivers treat SPF as a permanent error.`, 'Point redirect= at a domain with a single valid v=spf1 record.', 2],
       missing: dmarcRejectsAll
         ? ['warn', `No SPF record. DMARC ${dmarcTag}=reject${from} still stops forged mail at receivers that check it, but some filters rely on SPF alone.`, 'Publish v=spf1 with your real senders and -all (just v=spf1 -all if this domain sends no mail).', 2]

@@ -43,7 +43,9 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   A home page or security.txt answering 403/429/5xx (bot protection, rate limit, outage) is reported as
   unreadable, not scored. An untrusted certificate is reported with its reason in plain words (expired,
   does not cover the hostname, missing intermediate, self-signed).
-- Mail: an `_mta-sts` record without a valid `id=` (1-32 letters or digits) is a warning, as senders ignore it.
+- Mail: an SPF record (or its redirect target) repeating `redirect=` or `exp=` is a permanent error for receivers
+  (RFC 7208 6), so it is a fail.
+  An `_mta-sts` record without a valid `id=` (1-32 letters or digits) is a warning, as senders ignore it.
   When a valid `_mta-sts` is published and the domain has MX hosts, the policy at
   `https://mta-sts.<domain>/.well-known/mta-sts.txt` is fetched the way a sending server does (valid
   certificate, no redirects, HTTP 200). Only `mode: enforce` covering every MX passes; `testing`, `none`, or an

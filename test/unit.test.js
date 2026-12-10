@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeDomain, isPublicAddress } from '../src/scan/util.js';
-import { spfVerdict, spfWideRange, isSpfRecord, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, isDmarcRecord, spfLookupCount } from '../src/scan/email.js';
+import { spfVerdict, spfWideRange, spfDuplicateModifier, isSpfRecord, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, isDmarcRecord, spfLookupCount } from '../src/scan/email.js';
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
@@ -257,6 +257,19 @@ test('SPF redirect= is followed when the record has no all mechanism (RFC 7208 6
   assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=none.example.com', lookup), { verdict: 'broken', via: 'none.example.com' });
   assert.equal(await resolveSpfVerdict('v=spf1 redirect=down.example.com', lookup), null);
   assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=loop.example.com', lookup), { verdict: 'neutral', via: 'loop.example.com' }); // bounded
+});
+
+test('SPF repeating redirect= or exp= is a permanent error (RFC 7208 6)', async () => {
+  assert.equal(spfDuplicateModifier('v=spf1 redirect=a.example redirect=b.example'), 'redirect');
+  assert.equal(spfDuplicateModifier('v=spf1 -all exp=a.example EXP=b.example'), 'exp');
+  assert.equal(spfDuplicateModifier('v=spf1 redirect=a.example exp=b.example'), null);
+  assert.equal(spfDuplicateModifier('v=spf1 include:redirect.example -all'), null);
+  assert.equal(spfDuplicateModifier(null), null);
+  const lookup = async (n) => ({ 'a.example': ['v=spf1 -all'], 'b.example': ['v=spf1 -all exp=x.example exp=y.example'] }[n] || []);
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=a.example redirect=a.example', lookup), { verdict: 'dupmod', via: null, mod: 'redirect' });
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 mx -all exp=e.example exp=e.example', lookup), { verdict: 'dupmod', via: null, mod: 'exp' });
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=b.example', lookup), { verdict: 'dupmod', via: 'b.example', mod: 'exp' });
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=a.example', lookup), { verdict: 'strict', via: 'a.example' });
 });
 
 test('isDmarcRecord: whitespace around = is allowed (RFC 7489 6.4); DMARC10 / DMARC1x are not DMARC', () => {
