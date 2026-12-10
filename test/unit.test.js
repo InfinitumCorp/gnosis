@@ -592,6 +592,21 @@ test('referrerPolicyRecognised: a header naming no known policy is ignored by br
   assert.equal(referrerPolicyRecognised(null), false);
 });
 
+test('permissionsPolicyParses: only a valid structured-field dictionary is honoured by browsers', async () => {
+  const { permissionsPolicyParses } = await import('../src/scan/web.js');
+  assert.equal(permissionsPolicyParses('camera=(), microphone=(), geolocation=(), payment=()'), true);
+  assert.equal(permissionsPolicyParses('geolocation=(self "https://a.example"), fullscreen=*'), true);
+  assert.equal(permissionsPolicyParses('interest-cohort=()'), true);
+  assert.equal(permissionsPolicyParses('camera=();report-to=main,  usb=self'), true);
+  assert.equal(permissionsPolicyParses("camera 'none'; microphone 'none'"), false);
+  assert.equal(permissionsPolicyParses('Camera=()'), false);
+  assert.equal(permissionsPolicyParses('camera=(),'), false);
+  assert.equal(permissionsPolicyParses('camera=("a)'), false);
+  assert.equal(permissionsPolicyParses('camera=(self)x'), false);
+  assert.equal(permissionsPolicyParses(''), false);
+  assert.equal(permissionsPolicyParses(null), false);
+});
+
 test('summarizeCt ignores e-mail SANs from S/MIME certificates', () => {
   const s = summarizeCt([
     { name_value: 'dev@mail.example.com\nmail.example.com', not_after: '2999-01-01T00:00:00' },

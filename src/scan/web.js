@@ -213,6 +213,61 @@ export function referrerPolicyRecognised(v) {
   return String(v ?? '').split(',').some((t) => REFERRER_TOKENS.includes(t.trim().toLowerCase()));
 }
 
+// Does Permissions-Policy parse as a Structured Fields dictionary (RFC 8941 4.2.2)? Browsers ignore a
+// header that does not, such as one in the older Feature-Policy syntax ("camera 'none'; microphone 'none'")
+// or with upper-case feature names, so it restricts nothing.
+export function permissionsPolicyParses(v) {
+  const s = String(v ?? '');
+  let i = 0;
+  const ows = () => { while (s[i] === ' ' || s[i] === '\t') i++; };
+  const sp = () => { while (s[i] === ' ') i++; };
+  const key = () => {
+    if (!/[a-z*]/.test(s[i] || '')) return false;
+    while (/[a-z0-9_\-.*]/.test(s[i] || '')) i++;
+    return true;
+  };
+  const bare = () => {
+    const c = s[i] || '';
+    if (c === '"') {
+      for (i++; i < s.length; i++) {
+        if (s[i] === '\\') { if (!/["\\]/.test(s[i + 1] || '')) return false; i++; } else if (s[i] === '"') { i++; return true; } else if (s.charCodeAt(i) < 0x20 || s.charCodeAt(i) > 0x7e) return false;
+      }
+      return false;
+    }
+    if (c === '?') { if (!/[01]/.test(s[i + 1] || '')) return false; i += 2; return true; }
+    if (c === ':') { const m = /^:[A-Za-z0-9+/=]*:/.exec(s.slice(i)); if (!m) return false; i += m[0].length; return true; }
+    if (/[-0-9]/.test(c)) { const m = /^-?[0-9]{1,15}(\.[0-9]{1,3})?/.exec(s.slice(i)); if (!m) return false; i += m[0].length; return true; }
+    if (/[A-Za-z*]/.test(c)) { while (/[!#$%&'*+\-.^_`|~0-9A-Za-z:/]/.test(s[i] || '')) i++; return true; }
+    return false;
+  };
+  const params = () => {
+    while (s[i] === ';') { i++; sp(); if (!key()) return false; if (s[i] === '=') { i++; if (!bare()) return false; } }
+    return true;
+  };
+  const item = () => bare() && params();
+  const member = () => {
+    if (s[i] !== '(') return item();
+    i++;
+    for (;;) {
+      sp();
+      if (s[i] === ')') { i++; return params(); }
+      if (!item()) return false;
+      if (s[i] !== ' ' && s[i] !== ')') return false;
+    }
+  };
+  sp();
+  if (i >= s.length) return false;
+  for (;;) {
+    if (!key()) return false;
+    if (s[i] === '=') { i++; if (!member()) return false; } else if (!params()) return false;
+    ows();
+    if (i >= s.length) return true;
+    if (s[i] !== ',') return false;
+    i++; ows();
+    if (i >= s.length) return false;
+  }
+}
+
 // X-Content-Type-Options turns sniffing off only when its first comma-split value is 'nosniff'
 // (Fetch 'determine nosniff'), so 'foo, nosniff' is ignored by browsers.
 export function nosniffEnabled(v) {
@@ -393,6 +448,10 @@ export async function scanWeb(domain) {
         }
         if (name === 'referrer-policy' && v && !referrerPolicyRecognised(v)) {
           out.push(finding(`web.h.${name}`, label, 'warn', `Referrer-Policy is "${v.slice(0, 40)}", which browsers ignore because it names no known policy. ${risk}`, fix, w));
+          continue;
+        }
+        if (name === 'permissions-policy' && v && !permissionsPolicyParses(v)) {
+          out.push(finding(`web.h.${name}`, label, 'warn', `Permissions-Policy is "${v.slice(0, 40)}", which browsers ignore because it is not valid syntax (the old Feature-Policy form "camera 'none'" does not work here). ${risk}`, 'Write it as a list of feature=(allowlist), e.g. camera=(), microphone=(), geolocation=().', w));
           continue;
         }
         if (name === 'referrer-policy' && v && referrerPolicyLeaks(v)) {
