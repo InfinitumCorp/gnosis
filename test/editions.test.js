@@ -118,6 +118,14 @@ test('sign-in check asks the Cumulus://ID userinfo endpoint and rejects junk', a
   const deny = async () => ({ ok: false, json: async () => ({}) });
   assert.equal(await whoIs(req('Bearer ' + 'b'.repeat(40)), { fetchImpl: deny }), null);
   assert.equal((await whoIs(req('bearer ' + 'c'.repeat(40)), { fetchImpl: ok })).sub, 'u1', 'scheme is case-insensitive');
+  // A rejected token (401) is "not signed in"; the issuer being down or unreachable is not (503, not cached).
+  const rejected = async () => ({ ok: false, status: 401, json: async () => ({}) });
+  assert.equal(await whoIs(req('Bearer ' + 'd'.repeat(40)), { fetchImpl: rejected }), null);
+  const down = async () => ({ ok: false, status: 502, json: async () => ({}) });
+  await assert.rejects(whoIs(req('Bearer ' + 'e'.repeat(40)), { fetchImpl: down }), (e) => e.status === 503);
+  const offline = async () => { throw new TypeError('fetch failed'); };
+  await assert.rejects(whoIs(req('Bearer ' + 'e'.repeat(40)), { fetchImpl: offline }), (e) => e.status === 503 && /could not be reached/.test(e.message));
+  assert.equal((await whoIs(req('Bearer ' + 'e'.repeat(40)), { fetchImpl: ok })).sub, 'u1', 'an outage is not cached');
 });
 
 test('DNS-over-HTTPS answers parse for every record type', () => {
