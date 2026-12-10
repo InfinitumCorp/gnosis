@@ -1006,3 +1006,24 @@ test('isMtaStsRecord / isTlsRptRecord need the version then ";" or the end (RFC 
   assert.equal(isTlsRptRecord('v=TLSRPTv1.1; rua=mailto:a@b.test'), false);
   assert.equal(isTlsRptRecord('v=TLSRPTv1-test; rua=mailto:a@b.test'), false);
 });
+
+test('gdelt: a queued call whose caller has given up is dropped without contacting GDELT', async () => {
+  const { gdelt } = await import('../src/scan/narrative.js');
+  const orig = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (u) => { seen.push(String(u)); return new Response('{"ok":1}', { status: 200, headers: { 'content-type': 'application/json' } }); };
+  const gap = process.env.GNOSIS_GDELT_GAP_MS;
+  process.env.GNOSIS_GDELT_GAP_MS = '1500';
+  try {
+    assert.deepEqual(await gdelt('https://gdelt.invalid/first'), { ok: 1 });
+    // Next turn is ~1.5 s away, but this caller waits only 300 ms: no request may be sent for it.
+    await assert.rejects(gdelt('https://gdelt.invalid/late', 15000, { deadline: Date.now() + 300 }), /timed out in the GDELT queue/);
+    assert.deepEqual(seen, ['https://gdelt.invalid/first']);
+    // A caller with time left still gets its turn.
+    assert.deepEqual(await gdelt('https://gdelt.invalid/ontime', 15000, { deadline: Date.now() + 10000 }), { ok: 1 });
+    assert.deepEqual(seen, ['https://gdelt.invalid/first', 'https://gdelt.invalid/ontime']);
+  } finally {
+    globalThis.fetch = orig;
+    if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
+  }
+});
