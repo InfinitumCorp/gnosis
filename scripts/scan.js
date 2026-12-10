@@ -1,4 +1,5 @@
 // CLI: node scripts/scan.js example.com ["Organization name"]
+import '../src/env.js'; // first, as in server.js: strips a BOM or stray whitespace from GNOSIS_* settings (e.g. GNOSIS_OFFLINE)
 import { runScan } from '../src/scan/index.js';
 
 const [domain, name] = process.argv.slice(2);
