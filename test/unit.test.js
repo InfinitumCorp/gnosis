@@ -717,3 +717,20 @@ test('GNOSIS_SEAL_KEY must be Ed25519: an RSA key is refused with a clear messag
     if (saved === undefined) delete process.env.GNOSIS_SEAL_KEY; else process.env.GNOSIS_SEAL_KEY = saved;
   }
 });
+
+test('AI summary prompt lists failures before warnings and info, so 25-line cap never drops a fail', async () => {
+  const { summaryPrompt } = await import('../src/ai/summary.js');
+  const info = Array.from({ length: 30 }, (_, i) => ({ status: 'info', title: `Note ${i}`, detail: 'n', weight: 0 }));
+  const sections = {
+    web: { findings: [...info, { status: 'warn', title: 'Light', detail: 'w', weight: 1 }] },
+    mail: { findings: [{ status: 'pass', title: 'Ok', detail: 'p', weight: 2 }, { status: 'fail', title: 'No DMARC', detail: 'f', weight: 3 }, { status: 'fail', title: 'No CAA', detail: 'f', weight: 1 }] },
+  };
+  const [, user] = summaryPrompt({ domain: 'a.com', overall: { grade: 'D' }, sections });
+  const lines = user.content.split('\n').filter((l) => l.startsWith('- ['));
+  assert.equal(lines.length, 25);
+  assert.match(lines[0], /^- \[fail\] No DMARC/);
+  assert.match(lines[1], /^- \[fail\] No CAA/);
+  assert.match(lines[2], /^- \[warn\] Light/);
+  assert.match(lines[3], /^- \[info\] Note 0:/);
+  assert.ok(!user.content.includes('Ok'));
+});
