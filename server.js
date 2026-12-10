@@ -18,13 +18,20 @@ const AUDIT_FILE = process.env.GNOSIS_AUDIT_FILE || 'gnosis-audit.jsonl';
 
 const ROOT = fileURLToPath(new URL('./public/', import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
+// Seal links are built as <origin>/verify.html: a configured origin with a trailing slash would give
+// https://host//verify.html, so trailing slashes (and any query or fragment) are dropped; a path prefix
+// is kept for proxied deployments. Unparseable or non-http(s) values fall back to localhost.
+export function publicOrigin(v, port = 8787) {
+  try { const u = new URL(String(v || '')); if (u.protocol === 'https:' || u.protocol === 'http:') return u.origin + u.pathname.replace(/\/+$/, ''); } catch { /* fall back */ }
+  return `http://localhost:${port}`;
+}
 const CONFIG = {
   // Cumulus://ID issuer. Russia deployments set GNOSIS_CID_ISSUER=https://ru-id.cumuluscloud.app (reachable without a VPN).
   cidIssuer: process.env.GNOSIS_CID_ISSUER || 'https://id.cumuluscloud.app',
   cidClient: process.env.GNOSIS_CID_CLIENT || 'gnosis',
   // Public Amplitude API key only (never the Secret key). Empty = analytics idle.
   amplitudeKey: process.env.GNOSIS_AMPLITUDE_KEY || '',
-  publicOrigin: process.env.GNOSIS_PUBLIC_ORIGIN || `http://localhost:${PORT}`,
+  publicOrigin: publicOrigin(process.env.GNOSIS_PUBLIC_ORIGIN, PORT),
 };
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json' };

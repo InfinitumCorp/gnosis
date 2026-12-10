@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, refund, scanLimit, rateKey, _sizesForTests } from '../server.js';
+import { handle, allow, refund, scanLimit, rateKey, publicOrigin, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -185,4 +185,14 @@ test('rate-limit buckets: IPv6 per /64, IPv4-mapped as IPv4, everything else unc
   assert.equal(rateKey('203.0.113.7'), '203.0.113.7');
   assert.equal(rateKey(''), '');
   assert.equal(rateKey('not-an-ip'), 'not-an-ip');
+});
+
+test('publicOrigin: seal links never get a double slash; junk falls back to localhost', () => {
+  assert.equal(publicOrigin('https://gnosis.example/', 8787), 'https://gnosis.example');
+  assert.equal(publicOrigin('https://gnosis.example//', 8787), 'https://gnosis.example');
+  assert.equal(publicOrigin('https://example.net/gnosis/?x=1#y', 8787), 'https://example.net/gnosis');
+  assert.equal(publicOrigin('HTTPS://Gnosis.Example:8443', 8787), 'https://gnosis.example:8443');
+  assert.equal(publicOrigin('', 9000), 'http://localhost:9000');
+  assert.equal(publicOrigin('gnosis.example', 8787), 'http://localhost:8787');
+  assert.equal(publicOrigin('javascript:alert(1)', 8787), 'http://localhost:8787');
 });
