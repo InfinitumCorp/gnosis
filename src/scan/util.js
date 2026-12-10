@@ -74,11 +74,19 @@ export function isPublicAddress(ip) {
     if (!g) return false;
     const zeros = (n) => g.slice(0, n).every((x) => x === 0);
     if (zeros(5) && g[5] === 0xffff) return isPublicAddress(embeddedV4(g, 6));
+    // IPv4-translated ::ffff:0:a.b.c.d (SIIT, RFC 2765/6052) reaches the IPv4 address it carries.
+    if (zeros(4) && g[4] === 0xffff && g[5] === 0) return isPublicAddress(embeddedV4(g, 6));
     if (zeros(6)) return false;
     if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return isPublicAddress(embeddedV4(g, 6));
     if (g[0] === 0x64 && g[1] === 0xff9b) return false;
     if (g[0] === 0x2002) return isPublicAddress(embeddedV4(g, 1));
     if (g[0] === 0x2001 && (g[1] === 0 || g[1] === 0xdb8)) return false;
+    // Not globally reachable (IANA IPv6 special-purpose registry): discard-only and dummy 100::/63
+    // (RFC 6666, 9780), benchmarking 2001:2::/48, documentation 3fff::/20 (RFC 9637), SRv6 SIDs 5f00::/16.
+    if (g[0] === 0x100 && g[1] === 0 && g[2] === 0 && g[3] <= 1) return false;
+    if (g[0] === 0x2001 && g[1] === 2 && g[2] === 0) return false;
+    if (g[0] === 0x3fff && g[1] <= 0x0fff) return false;
+    if (g[0] === 0x5f00) return false;
     if ((g[0] & 0xfe00) === 0xfc00) return false;
     if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) return false;
     if ((g[0] & 0xff00) === 0xff00) return false;
