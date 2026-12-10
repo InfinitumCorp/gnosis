@@ -159,6 +159,9 @@ export async function scanNarrative(domain, name) {
       : avgTone < -1
         ? finding('nar.tone', 'Narrative tone', 'warn', `Coverage leans negative (average tone ${avgTone.toFixed(1)}).`, 'Watch which outlets and claims repeat; pre-bunk the predictable ones.', 2)
         : finding('nar.tone', 'Narrative tone', 'pass', `Coverage is neutral to positive (average tone ${avgTone.toFixed(1)}).`, null, 2));
+  } else if (tone.status === 'rejected') {
+    // A failed call is reported, not silently dropped (the section would otherwise look complete).
+    out.push(finding('nar.tone', 'Narrative tone', 'info', 'The tone of coverage could not be read from the news index right now.', null, 0));
   }
 
   if (total >= 10) {
@@ -173,6 +176,8 @@ export async function scanNarrative(domain, name) {
       : risk.share >= 0.1
         ? finding('nar.risk', 'Risk-story density (RiskFab™)', 'warn', `${Math.round(risk.share * 100)}% of recent headlines carry risk language.`, 'Track repeat claims and sources before algorithms amplify them.', 3)
         : finding('nar.risk', 'Risk-story density (RiskFab™)', 'pass', 'Few recent headlines carry risk language.', null, 2));
+  } else if (arts.status === 'rejected') {
+    out.push(finding('nar.risk', 'Risk-story density (RiskFab™)', 'info', 'Recent headlines could not be read from the news index right now, so risk language was not checked.', null, 0));
   }
 
   return { findings: out, facts };

@@ -387,6 +387,28 @@ test('narrative: a failed volume call is not reported as "no news coverage"', as
   }
 });
 
+test('narrative: failed tone and headline calls are reported, not silently dropped', async () => {
+  const { scanNarrative } = await import('../src/scan/narrative.js');
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (u) => {
+    const s = String(u);
+    if (s.includes('timelinevolraw')) return new Response(JSON.stringify({ timeline: [{ data: [{ date: '20261201', value: 4 }] }] }), { status: 200 });
+    throw new Error('HTTP 503');
+  };
+  const gap = process.env.GNOSIS_GDELT_GAP_MS;
+  process.env.GNOSIS_GDELT_GAP_MS = '0';
+  try {
+    const r = await scanNarrative('tonefail-test.com', 'Tonefail Unique Co');
+    const by = Object.fromEntries(r.findings.map((f) => [f.id, f]));
+    assert.equal(by['nar.tone']?.status, 'info');
+    assert.equal(by['nar.risk']?.status, 'info');
+    assert.equal(by['nar.tone'].weight, 0);
+  } finally {
+    globalThis.fetch = orig;
+    if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
+  }
+});
+
 test('TLS: only protocol-version handshake failures trigger the legacy (TLS 1.0/1.1) retry', async () => {
   const { isProtocolError } = await import('../src/scan/web.js');
   assert.equal(isProtocolError({ code: 'ERR_SSL_UNSUPPORTED_PROTOCOL' }), true);
