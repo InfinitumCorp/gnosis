@@ -332,6 +332,8 @@ test('clickjacking protection needs XFO DENY/SAMEORIGIN or a non-wildcard frame-
   assert.equal(framingRestricted(null, 'frame-ancestors'), true);
   assert.equal(framingRestricted(null, "default-src 'self'"), false);
   assert.equal(framingRestricted('DENY', 'frame-ancestors *'), false);
+  for (const open of ['https:', "'self' https:", 'http: https:', 'https://*', 'HTTPS://*:*']) assert.equal(framingRestricted('DENY', `frame-ancestors ${open}`), false, open);
+  for (const tight of ["'self' https://partner.example", 'https://*.example.com', "'none'"]) assert.equal(framingRestricted(null, `frame-ancestors ${tight}`), true, tight);
 });
 
 test('domainExists: false only when every lookup answered empty', async () => {

@@ -204,12 +204,14 @@ export function cspAllowsInlineScripts(v) {
 }
 
 // Clickjacking protection: X-Frame-Options DENY or SAMEORIGIN (browsers ignore ALLOW-FROM and anything
-// else), or a CSP frame-ancestors directive that is not a bare wildcard.
+// else), or a CSP frame-ancestors directive that does not allow every site (*, https:, https://*).
 // When CSP has frame-ancestors, browsers use it and ignore X-Frame-Options.
 export function framingRestricted(xfo, csp) {
   const fa = String(csp || '').split(',').flatMap((policy) => policy.split(';'))
     .map((d) => d.trim().match(/^frame-ancestors(?:\s+(.*))?$/i)).filter(Boolean);
-  if (fa.length) return fa.some((m) => (m[1] || '').trim().split(/\s+/).every((src) => src !== '*'));
+  // A bare scheme (https:) or a scheme-wide wildcard (https://*) lets any site of that scheme frame the page.
+  const anySite = (src) => src === '*' || /^[a-z][a-z0-9+.-]*:(\/\/\*(:\*)?\/?)?$/i.test(src);
+  if (fa.length) return fa.some((m) => !(m[1] || '').trim().split(/\s+/).some(anySite));
   return /^\s*(deny|sameorigin)\s*(,|$)/i.test(String(xfo || ''));
 }
 
