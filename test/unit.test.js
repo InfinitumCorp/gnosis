@@ -696,3 +696,18 @@ test('summarizeCt: wildcard means a certificate for exactly *.domain (any case),
   assert.equal(summarizeCt([{ name_value: '*.shop.acme.com' }], 'acme.com').wildcard, false);
   assert.equal(summarizeCt([{ name_value: 'www.acme.com\n*.ACME.com' }], 'acme.com').wildcard, true);
 });
+
+test('GNOSIS_SEAL_KEY must be Ed25519: an RSA key is refused with a clear message, an Ed25519 key is used', async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const saved = process.env.GNOSIS_SEAL_KEY;
+  try {
+    process.env.GNOSIS_SEAL_KEY = generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+    const rsa = await import('../src/seal.js?rsa');
+    assert.throws(() => rsa.sealKeys(), /must be an Ed25519 private key \(got rsa\)/);
+    process.env.GNOSIS_SEAL_KEY = Buffer.from(generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64');
+    const ed = await import('../src/seal.js?ed25519');
+    assert.equal(ed.sealKeys().dev, false);
+  } finally {
+    if (saved === undefined) delete process.env.GNOSIS_SEAL_KEY; else process.env.GNOSIS_SEAL_KEY = saved;
+  }
+});
