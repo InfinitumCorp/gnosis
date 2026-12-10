@@ -68,7 +68,7 @@ export async function scanDns(domain, lookup = tryDns) {
 
   if (!ns) out.push(unknown('dns.ns', 'Redundant name servers'));
   else out.push(ns.answers.length >= 2
-    ? finding('dns.ns', 'Redundant name servers', 'pass', `${ns.answers.length} name servers${ns.at && ns.at !== domain ? ` (zone ${ns.at})` : ''}: ${ns.answers.slice(0, 4).join(', ')}${ns.answers.length > 4 ? ', …' : '.'}`, null, 1)
+    ? finding('dns.ns', 'Redundant name servers', 'pass', `${ns.answers.length} name servers${ns.at && ns.at !== domain ? ` (zone ${ns.at})` : ''}: ${[...ns.answers].sort().slice(0, 4).join(', ')}${ns.answers.length > 4 ? ', …' : '.'}`, null, 1)
     : finding('dns.ns', 'Redundant name servers', 'warn', `Only ${ns.answers.length} name server found.`, 'Use at least two name servers on separate networks.', 1));
 
   if (!caa) out.push(unknown('dns.caa', 'Certificate issuance locked (CAA)'));
