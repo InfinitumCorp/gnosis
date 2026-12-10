@@ -775,6 +775,11 @@ test('hstsFinding: max-age=0 switches HSTS off (fail), short is warn, 180+ days 
   assert.match(hstsFinding('max-age=86400').detail, /only 1 days/);
   assert.equal(hstsFinding('max-age=31536000; includeSubDomains').status, 'pass');
   assert.equal(hstsFinding('max-age=0').id, 'web.h.strict-transport-security');
+  // RFC 6797 6.1: a repeated directive makes the header invalid; only the first header counts (8.1).
+  assert.equal(hstsFinding('max-age=31536000; max-age=0').status, 'fail');
+  assert.match(hstsFinding('max-age=31536000; includeSubDomains; IncludeSubDomains').detail, /includesubdomains directive appears more than once/);
+  assert.equal(hstsFinding('max-age=31536000; includeSubDomains, max-age=31536000').status, 'pass');
+  assert.equal(hstsFinding('max-age=31536000; preload').status, 'pass');
 });
 
 test('HTTPS home page redirecting to plain HTTP: a downgrade fail, and HSTS seen there is ignored (RFC 6797 8.1)', async () => {

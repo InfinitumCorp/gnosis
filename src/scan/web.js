@@ -175,6 +175,21 @@ export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || ''));
 // HSTS max-age in seconds (RFC 6797 6.1.1: the value may be quoted, the directive name is case-insensitive).
 export const hstsMaxAge = (v) => Number((String(v || '').match(/(?:^|;)\s*max-age\s*=\s*"?(\d+)"?/i) || [])[1] || 0);
 
+// Why browsers would ignore this Strict-Transport-Security value, or null. Only the first header counts
+// (RFC 6797 8.1; several arrive comma-joined), and a directive may appear only once (6.1), so
+// 'max-age=31536000; max-age=0' is dropped as a whole rather than graded on the first max-age.
+export function hstsInvalid(v) {
+  const first = String(v || '').split(',')[0];
+  const seen = new Set();
+  for (const d of first.split(';')) {
+    const name = d.split('=')[0].trim().toLowerCase();
+    if (!name) continue;
+    if (seen.has(name)) return `the ${name} directive appears more than once`;
+    seen.add(name);
+  }
+  return null;
+}
+
 // Does a Content-Security-Policy value limit scripts? Only default-src and script-src do; a policy of just
 // frame-ancestors or upgrade-insecure-requests does not stop injected scripts. Several headers arrive
 // comma-joined, and every policy is enforced, so one restricting policy is enough.
@@ -238,6 +253,8 @@ export function hstsFinding(v, label = 'HSTS', w = 2, { plain = false } = {}) {
   const age = hstsMaxAge(v);
   const id = 'web.h.strict-transport-security';
   if (plain) return finding(id, label, 'fail', 'Sent only on a plain-HTTP page, where browsers ignore it.', 'Keep the home page on HTTPS and send Strict-Transport-Security: max-age=31536000; includeSubDomains there.', w);
+  const bad = hstsInvalid(v);
+  if (bad) return finding(id, label, 'fail', `Present but invalid (${bad}), so browsers ignore it.`, 'Send one Strict-Transport-Security header: max-age=31536000; includeSubDomains, each directive once.', w);
   if (age >= 15552000) return finding(id, label, 'pass', `Present (max-age ${Math.round(age / 86400)} days).`, null, w);
   if (age === 0) return finding(id, label, 'fail', 'Present but max-age is 0 (or missing), which tells browsers to drop HSTS for this site.', 'Send Strict-Transport-Security: max-age=31536000; includeSubDomains.', w);
   return finding(id, label, 'warn', `Present but max-age is only ${Math.round(age / 86400)} days.`, 'Raise max-age to at least 180 days.', w);
