@@ -73,6 +73,15 @@ test('parseDmarc reads tags', () => {
   assert.deepEqual(parseDmarc('v=DMARC1; p=reject; rua=mailto:d@x.com; pct=50'), { v: 'DMARC1', p: 'reject', rua: 'mailto:d@x.com', pct: '50' });
 });
 
+test('dmarcDuplicateTag: a repeated tag name voids the DMARC tag-list (RFC 6376 3.2 via RFC 7489 6.4)', async () => {
+  const { dmarcDuplicateTag } = await import('../src/scan/email.js');
+  assert.equal(dmarcDuplicateTag('v=DMARC1; p=reject; rua=mailto:d@x.com; pct=50;'), null);
+  assert.equal(dmarcDuplicateTag('v=DMARC1; p=none; p=reject'), 'p');
+  assert.equal(dmarcDuplicateTag('v=DMARC1; p=reject; RUA=mailto:a@x.com; rua=mailto:b@x.com'), 'rua');
+  assert.equal(dmarcDuplicateTag('v=DMARC1;; p=reject; ;'), null);
+  assert.equal(dmarcDuplicateTag(''), null);
+});
+
 test('summarizeCt dedupes names, flags risky hosts and live certs', () => {
   const now = Date.parse('2026-12-02T00:00:00Z');
   const s = summarizeCt([
@@ -558,6 +567,7 @@ test('scanEmail DMARC: missing/invalid p= is a fail, an invalid sp= voids the re
     'badsp.test': ['v=spf1 -all'], 'sub.badsp.test': ['v=spf1 -all'], '_dmarc.badsp.test': ['v=DMARC1; p=reject; sp=bogus; rua=mailto:d@badsp.test'],
     'bare.test': ['v=spf1 -all'], '_dmarc.bare.test': ['v=DMARC1; p=reject; rua=d@bare.test'],
     'two.test': ['v=spf1 -all'], '_dmarc.two.test': ['v=DMARC1; p=reject; rua=mailto:a@two.test,mailto:b@x.test!10m'],
+    'dup.test': ['v=spf1 -all'], '_dmarc.dup.test': ['v=DMARC1; p=none; P=reject; rua=mailto:d@dup.test'],
   };
   const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
   process.env.GNOSIS_OFFLINE = '0';
@@ -577,6 +587,8 @@ test('scanEmail DMARC: missing/invalid p= is a fail, an invalid sp= voids the re
     assert.equal(c.status, 'fail'); assert.match(c.detail, /\(inherited from badsp\.test\) has an invalid sp=bogus/);
     const c2 = await dmarc('badsp.test'); // the domain itself too: receivers act as p=none
     assert.equal(c2.status, 'fail'); assert.match(c2.detail, /invalid sp=bogus/);
+    const d = await dmarc('dup.test'); // a repeated tag voids the record (RFC 6376 3.2 via RFC 7489 6.4)
+    assert.equal(d.status, 'fail'); assert.match(d.detail, /contains p= more than once/);
     const rua = async (d) => (await scanEmail(d)).findings.find((f) => f.id === 'mail.dmarc.rua');
     assert.equal((await rua('bare.test'))?.status, 'warn'); // bare address: no reports
     assert.equal(await rua('two.test'), undefined); // valid URI list: no finding

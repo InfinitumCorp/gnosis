@@ -15,6 +15,20 @@ export function parseDmarc(record) {
   return tags;
 }
 
+// RFC 7489 6.4: DMARC records use the DKIM tag-value syntax, where a tag name that occurs more than once makes
+// the entire tag-list invalid (RFC 6376 3.2). 'v=DMARC1; p=none; p=reject' is therefore not a usable record,
+// and receivers that do read it may take either value. Returns the first repeated tag (lower-cased) or null.
+export function dmarcDuplicateTag(record) {
+  const seen = new Set();
+  for (const part of String(record || '').split(';')) {
+    const k = part.split('=')[0].trim().toLowerCase();
+    if (!k) continue;
+    if (seen.has(k)) return k;
+    seen.add(k);
+  }
+  return null;
+}
+
 // DMARC pct: an integer 0-100; absent or malformed means 100 (RFC 7489 6.3).
 export function dmarcPct(v) {
   const n = Number(v);
@@ -266,7 +280,8 @@ export async function scanEmail(domain) {
   // RFC 7489 6.6.3 step 6: a record whose sp= is present but not none/quarantine/reject is not applied as
   // written: receivers act as p=none (when rua is valid) or skip DMARC, for the domain itself too.
   const dmarcBadSp = Boolean(dmarcTags) && dmarcTags.sp !== undefined && !validPolicy(dmarcTags.sp);
-  const dmarcRejectsAll = Boolean(dmarcTags) && !dmarcBadSp && String(dmarcTags[dmarcTag] || '').toLowerCase() === 'reject' && dmarcPct(dmarcTags.pct) === 100;
+  const dmarcDup = dmarcTags ? dmarcDuplicateTag(dmarcRec) : null;
+  const dmarcRejectsAll = Boolean(dmarcTags) && !dmarcBadSp && !dmarcDup && String(dmarcTags[dmarcTag] || '').toLowerCase() === 'reject' && dmarcPct(dmarcTags.pct) === 100;
   const mtaSts = stsTxt ? stsTxt.find(isMtaStsRecord) || null : undefined;
   // RFC 8461 3.1: more than one STSv1 record means senders assume no MTA-STS policy at all.
   const stsCount = stsTxt ? stsTxt.filter(isMtaStsRecord).length : 0;
@@ -326,7 +341,8 @@ export async function scanEmail(domain) {
     const tag = dmarcTag; // which tag governs this name (sp= when inherited from a parent that sets it)
     const p = (t[tag] || '').toLowerCase();
     const pct = dmarcPct(t.pct);
-    if (dmarcBadSp) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `The DMARC record${from} has an invalid sp=${String(t.sp).slice(0, 20)}, so receivers treat the whole record as monitor-only (p=none) or ignore it: forged mail is still delivered.`, 'Set sp= to none, quarantine or reject, or remove it.', 3));
+    if (dmarcDup) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `The DMARC record${from} contains ${dmarcDup.slice(0, 20)}= more than once, which makes the whole record invalid, so receivers ignore it or apply either value: forged mail may still be delivered.`, `Keep a single ${dmarcDup.slice(0, 20)}= in the record.`, 3));
+    else if (dmarcBadSp) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `The DMARC record${from} has an invalid sp=${String(t.sp).slice(0, 20)}, so receivers treat the whole record as monitor-only (p=none) or ignore it: forged mail is still delivered.`, 'Set sp= to none, quarantine or reject, or remove it.', 3));
     else if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', `DMARC rejects forged mail (${tag}=reject)${from}.`, null, 3));
     else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (${tag}=quarantine${pct < 100 ? `, only ${pct}%` : ''})${from}.`, `Move to ${tag}=reject once reports are clean.`, 3));
     else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC ${tag}=reject applies to only ${pct}% of mail${from}.`, 'Raise pct to 100.', 3));
