@@ -107,3 +107,14 @@ test('DNS-over-HTTPS answers parse for every record type', () => {
   assert.deepEqual(parseAnswer('CAA', '\\# 22 00 05 69 73 73 75 65 6c 65 74 73 65 6e 63 72 79 70 74 2e 6f 72 67'), { tag: 'issue', value: 'letsencrypt.org' });
   assert.deepEqual(parseAnswer('CAA', '\\# 2 00 09'), { tag: '', value: '\\# 2 00 09' }, 'truncated hex is not misread');
 });
+
+test('CLI scan keeps the MIL scope lock: an unlisted domain is refused before any lookup (exit 2)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const cli = fileURLToPath(new URL('../scripts/scan.js', import.meta.url));
+  const env = { ...process.env, GNOSIS_EDITION: 'military', GNOSIS_ALLOWED_DOMAINS: 'allowed-unit.org', GNOSIS_OFFLINE: '1' };
+  const r = spawnSync(process.execPath, [cli, 'not-allowed-unit.com'], { env, encoding: 'utf8', timeout: 20000 });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /not-allowed-unit\.com is not on GNOSIS_ALLOWED_DOMAINS/);
+  assert.equal(r.stdout, '', 'no scan output');
+});
