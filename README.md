@@ -18,7 +18,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
   `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
   signed by another key, or a link that could not be read (truncated or garbled).
-  `/api/seal` answers 409 for a scan that graded nothing (every check unreachable, overall grade `–`).
+  `/api/seal` answers 409 for a scan that graded nothing (every check unreachable, overall grade `â€“`).
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
   IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
@@ -38,7 +38,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   A home page or security.txt answering 403/429/5xx (bot protection, rate limit, outage) is reported as
   unreadable, not scored. An untrusted certificate is reported with its reason in plain words (expired,
   does not cover the hostname, missing intermediate, self-signed).
-- Mail: when `_mta-sts` is published and the domain has MX hosts, the policy at
+- Mail: an `_mta-sts` record without a valid `id=` (1-32 letters or digits) is a warning, as senders ignore it.
+  When a valid `_mta-sts` is published and the domain has MX hosts, the policy at
   `https://mta-sts.<domain>/.well-known/mta-sts.txt` is fetched the way a sending server does (valid
   certificate, no redirects, HTTP 200). Only `mode: enforce` covering every MX passes; `testing`, `none`, or an
   unreadable policy is a warning. A DMARC record without a valid `p=` is a fail; a `rua=` that is a bare
