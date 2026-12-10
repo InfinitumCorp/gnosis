@@ -734,3 +734,26 @@ test('AI summary prompt lists failures before warnings and info, so 25-line cap 
   assert.match(lines[3], /^- \[info\] Note 0:/);
   assert.ok(!user.content.includes('Ok'));
 });
+
+test('sealPayload signs only weighted findings, sorted, and never the finding text', async () => {
+  const { sealPayload } = await import('../src/seal.js');
+  const scan = {
+    domain: 'a.com', scannedAt: '2026-12-10T10:00:00.000Z', overall: { grade: 'B', score: 81 },
+    pillars: { self: { grade: 'B' }, enemy: { grade: 'A' } },
+    sections: {
+      web: { findings: [{ id: 'web.tls', status: 'pass', weight: 3, detail: 'secret-ish detail' }, { id: 'web.note', status: 'info', weight: 0 }] },
+      mail: { findings: [{ id: 'mail.dmarc', status: 'fail', weight: 3 }] },
+    },
+  };
+  const p = sealPayload(scan);
+  assert.deepEqual(p.checks, ['mail.dmarc:fail', 'web.tls:pass']);
+  assert.equal(p.grade, 'B'); assert.equal(p.self, 'B'); assert.equal(p.enemy, 'A'); assert.equal(p.v, 1);
+  assert.ok(!JSON.stringify(p).includes('secret-ish'));
+});
+
+test('withTimeout rejects with the label after the deadline and passes results through', async () => {
+  const { withTimeout } = await import('../src/scan/util.js');
+  assert.equal(await withTimeout(Promise.resolve(7), 50, 'x'), 7);
+  await assert.rejects(withTimeout(new Promise(() => {}), 20, 'CT lookup'), /CT lookup timed out/);
+  await assert.rejects(withTimeout(Promise.reject(new Error('boom')), 50, 'x'), /boom/);
+});

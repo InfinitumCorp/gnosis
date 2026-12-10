@@ -124,3 +124,38 @@ test('cool-down: Retry-After is honoured but bounded to 24 h; junk falls back to
   assert.equal(coolMs(503, '', '9999'), 60000);
   assert.equal(coolMs(429, 'insufficient_quota', '5'), 24 * 3600 * 1000);
 });
+
+test('adapters: auth headers, request shapes, OpenAI parsing and /models ranking', async () => {
+  const { authHeaders, buildRequest, fromOpenAI, parseResponse, rankDiscovered } = await import('../src/ai/adapters.js');
+  const oa = { kind: 'openai', baseUrl: 'https://x.test/v1', headers: { 'X-Title': 'g' } };
+  const an = { kind: 'anthropic', baseUrl: 'https://a.test/v1', headers: {} };
+  assert.deepEqual(authHeaders(oa, 'k'), { 'content-type': 'application/json', 'X-Title': 'g', authorization: 'Bearer k' });
+  assert.equal(authHeaders(an, 'k')['x-api-key'], 'k');
+  assert.equal(authHeaders(an, 'k')['anthropic-version'], '2023-06-01');
+  assert.equal(authHeaders(an, 'k').authorization, undefined);
+  assert.equal(authHeaders(oa, '').authorization, undefined); // keyless local server
+  const msgs = [{ role: 'system', content: 's' }, { role: 'user', content: 'u' }];
+  const o = buildRequest(oa, 'm1', msgs, { max_tokens: 9, stream: true });
+  assert.equal(o.url, 'https://x.test/v1/chat/completions');
+  assert.deepEqual(o.body, { model: 'm1', messages: msgs, max_tokens: 9 }); // stream is dropped
+  const a = buildRequest(an, 'm2', msgs, { max_tokens: 9 });
+  assert.equal(a.url, 'https://a.test/v1/messages');
+  assert.equal(a.body.system, 's'); assert.equal(a.body.max_tokens, 9); assert.equal(a.body.messages.length, 1);
+  assert.deepEqual(fromOpenAI({ choices: [{ message: { content: 'hi' } }] }), { text: 'hi', tool_calls: [] });
+  assert.deepEqual(fromOpenAI({ choices: [{ message: { content: [{ type: 'text' }] } }] }), { text: '', tool_calls: [] });
+  assert.deepEqual(fromOpenAI(null), { text: '', tool_calls: [] });
+  assert.equal(parseResponse(an, { content: [{ type: 'text', text: 'x' }] }).text, 'x');
+  const r = rankDiscovered({ data: [{ id: 'model-7b' }, { id: 'big-2' }, { id: 'big-10' }, { id: 'text-embed-3' }, { id: 'whisper-1' }] });
+  assert.deepEqual(r.smart, ['big-10', 'big-2', 'model-7b']);
+  assert.deepEqual(r.fast, ['model-7b', 'big-10', 'big-2']);
+  assert.equal(rankDiscovered({ models: [{ name: 'models/x-embed' }] }), null);
+  assert.equal(rankDiscovered({}), null);
+});
+
+test('AI summary deadline: default 30 s, capped at 90 s, junk ignored', async () => {
+  const { summaryDeadlineMs } = await import('../src/ai/summary.js');
+  assert.equal(summaryDeadlineMs({}), 30000);
+  assert.equal(summaryDeadlineMs({ GNOSIS_AI_SUMMARY_MS: '5000' }), 5000);
+  assert.equal(summaryDeadlineMs({ GNOSIS_AI_SUMMARY_MS: '999999' }), 90000);
+  for (const v of ['0', '-5', 'abc', '']) assert.equal(summaryDeadlineMs({ GNOSIS_AI_SUMMARY_MS: v }), 30000);
+});
