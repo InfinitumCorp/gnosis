@@ -33,7 +33,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   `default-src` or `script-src` without a bare `'unsafe-inline'` (a nonce, hash or `'strict-dynamic'` is fine; `script-src-elem` and `script-src-attr`, which inline event handlers follow, are each checked) and without a wildcard script source (`*`, `https:`, `data:`), `X-Content-Type-Options` must be `nosniff` (only its first value counts), `Permissions-Policy` must be valid structured-field syntax such as `camera=()` (the old Feature-Policy form is ignored), `Referrer-Policy` must name a known policy (else browsers ignore it) that is not `unsafe-url` or `no-referrer-when-downgrade`, framing needs
   `X-Frame-Options: DENY|SAMEORIGIN` (several distinct values block framing when any is DENY, SAMEORIGIN or ALLOWALL, per the HTML spec) or a non-wildcard CSP `frame-ancestors` (which wins over XFO; only the first `frame-ancestors` of a policy counts, as browsers ignore a repeat).
   CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only); a critical-flagged property with a tag CAs do not know forbids all issuance (RFC 8659 4.1) and is reported as such.
-  `security.txt` counts only with a `Contact:` line; an HTML page at that path (soft 404) does not.
+  `security.txt` counts only with a `Contact:` line that has a value (an empty `Contact:` names nobody, RFC 9116 2.5.3); an HTML page at that path (soft 404) does not.
   When the home page redirects to another site, an info finding names it (the headers are that site's).
   When `https://` redirects to a plain `http://` page, that downgrade is a fail, and HSTS sent there is
   graded a fail too (browsers ignore HSTS over HTTP, RFC 6797 8.1).

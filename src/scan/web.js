@@ -331,13 +331,14 @@ export function framingRestricted(xfo, csp) {
   return set.has('deny') || set.has('sameorigin');
 }
 
-// security.txt (RFC 9116): 'ok' with a Contact line, 'expired' when its Expires date has passed,
+// security.txt (RFC 9116): 'ok' with a Contact line that has a value (2.5.3: a URI is required, so an
+// empty 'Contact:' tells researchers nothing), 'expired' when its Expires date has passed,
 // 'missing' otherwise. A missing or unreadable Expires is not held against the file. An HTML page
 // (a site answering every path with its home page or a soft 404) is not a security.txt (RFC 9116 3: text/plain).
 export function securityTxtStatus(body, now = Date.now(), contentType = '') {
   const text = String(body || '');
   if (/html/i.test(String(contentType || '')) && /^\s*</.test(text)) return 'missing';
-  if (!/^contact:/im.test(text)) return 'missing';
+  if (!/^contact:[ \t]*\S/im.test(text)) return 'missing';
   const m = text.match(/^expires:[ \t]*(\S+)/im);
   const exp = m ? Date.parse(m[1]) : NaN;
   return !Number.isNaN(exp) && exp < now ? 'expired' : 'ok';
