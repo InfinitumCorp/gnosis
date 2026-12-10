@@ -629,7 +629,12 @@ test("cspAllowsInlineScripts: 'unsafe-inline' without nonce/hash/strict-dynamic 
   assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline', script-src 'self'"), false);
   // script-src-elem overrides script-src for <script> elements (CSP3).
   assert.equal(cspAllowsInlineScripts("script-src 'self'; script-src-elem 'self' 'unsafe-inline'"), true);
-  assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline'; script-src-elem 'self'"), false);
+  // Inline event handlers (onerror=...) obey script-src-attr, else script-src, else default-src (CSP3),
+  // so blocking only <script> elements still lets an injected <img onerror> run.
+  assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline'; script-src-elem 'self'"), true);
+  assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline'; script-src-elem 'self'; script-src-attr 'none'"), false);
+  assert.equal(cspAllowsInlineScripts("script-src 'self'; script-src-attr 'unsafe-inline'"), true);
+  assert.equal(cspAllowsInlineScripts("default-src 'self'; script-src-attr 'unsafe-inline' 'sha256-abc='"), false);
   assert.equal(cspAllowsInlineScripts("SCRIPT-SRC 'self' 'UNSAFE-INLINE'"), true);
 });
 

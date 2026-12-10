@@ -274,18 +274,22 @@ export function nosniffEnabled(v) {
   return String(v ?? '').split(',')[0].trim().toLowerCase() === 'nosniff';
 }
 
-// Does the CSP still let injected inline scripts run? A policy blocks them when its script-src (else
-// default-src) lacks 'unsafe-inline', or has a nonce/hash or 'strict-dynamic' (which make browsers ignore
-// 'unsafe-inline'). Every policy is enforced, so one blocking policy is enough.
+// Does the CSP still let injected inline scripts run? A directive blocks them when it lacks 'unsafe-inline',
+// or has a nonce/hash or 'strict-dynamic' (which make browsers ignore 'unsafe-inline'). Inline <script>
+// elements obey script-src-elem, else script-src, else default-src; inline event handlers (onerror=...)
+// obey script-src-attr, else script-src, else default-src (CSP3), so a policy blocks injected inline
+// script only when both chains do. Every policy is enforced, so one blocking policy is enough.
 export function cspAllowsInlineScripts(v) {
   const blocks = (policy) => {
     const dirs = policy.split(';').map((d) => d.trim().split(/\s+/)).filter((d) => d[0]);
     const find = (n) => dirs.find((d) => d[0].toLowerCase() === n);
-    // Inline <script> elements obey script-src-elem first (CSP3), then script-src, then default-src.
-    const d = find('script-src-elem') || find('script-src') || find('default-src');
-    if (!d) return false;
-    const src = d.slice(1).map((x) => x.toLowerCase());
-    return !src.includes("'unsafe-inline'") || src.some((x) => /^'(nonce-|sha(256|384|512)-)/.test(x) || x === "'strict-dynamic'");
+    const chainBlocks = (first) => {
+      const d = find(first) || find('script-src') || find('default-src');
+      if (!d) return false;
+      const src = d.slice(1).map((x) => x.toLowerCase());
+      return !src.includes("'unsafe-inline'") || src.some((x) => /^'(nonce-|sha(256|384|512)-)/.test(x) || x === "'strict-dynamic'");
+    };
+    return chainBlocks('script-src-elem') && chainBlocks('script-src-attr');
   };
   return !String(v || '').split(',').some(blocks);
 }
