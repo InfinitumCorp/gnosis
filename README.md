@@ -43,7 +43,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   address rather than a `mailto:` URI is a warning (receivers send no reports to it).
 - AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
-- Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage"). AI summary: the configured LLM providers (below).
+- Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage" or a silently missing check; a query GDELT refuses is reported as such, not as a timeout). AI summary: the configured LLM providers (below).
 - `GNOSIS_OFFLINE=1` skips CT, GDELT and AI and uses only the system resolver for DNS.
 
 
