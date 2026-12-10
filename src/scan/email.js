@@ -241,7 +241,10 @@ export async function scanEmail(domain) {
   // An invalid sp= falls back to p= (RFC 7489 6.3).
   const validPolicy = (v) => ['none', 'quarantine', 'reject'].includes(String(v || '').toLowerCase());
   const dmarcTag = inherited && validPolicy(dmarcTags?.sp) ? 'sp' : 'p';
-  const dmarcRejectsAll = Boolean(dmarcTags) && String(dmarcTags[dmarcTag] || '').toLowerCase() === 'reject' && dmarcPct(dmarcTags.pct) === 100;
+  // RFC 7489 6.6.3 step 6: a record whose sp= is present but not none/quarantine/reject is not applied as
+  // written: receivers act as p=none (when rua is valid) or skip DMARC, for the domain itself too.
+  const dmarcBadSp = Boolean(dmarcTags) && dmarcTags.sp !== undefined && !validPolicy(dmarcTags.sp);
+  const dmarcRejectsAll = Boolean(dmarcTags) && !dmarcBadSp && String(dmarcTags[dmarcTag] || '').toLowerCase() === 'reject' && dmarcPct(dmarcTags.pct) === 100;
   const mtaSts = stsTxt ? stsTxt.find(isMtaStsRecord) || null : undefined;
   // RFC 8461 3.1: more than one STSv1 record means senders assume no MTA-STS policy at all.
   const stsCount = stsTxt ? stsTxt.filter(isMtaStsRecord).length : 0;
@@ -300,7 +303,8 @@ export async function scanEmail(domain) {
     const tag = dmarcTag; // which tag governs this name (sp= when inherited from a parent that sets it)
     const p = (t[tag] || '').toLowerCase();
     const pct = dmarcPct(t.pct);
-    if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', `DMARC rejects forged mail (${tag}=reject)${from}.`, null, 3));
+    if (dmarcBadSp) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `The DMARC record${from} has an invalid sp=${String(t.sp).slice(0, 20)}, so receivers treat the whole record as monitor-only (p=none) or ignore it: forged mail is still delivered.`, 'Set sp= to none, quarantine or reject, or remove it.', 3));
+    else if (p === 'reject' && pct === 100) out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'pass', `DMARC rejects forged mail (${tag}=reject)${from}.`, null, 3));
     else if (p === 'quarantine') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC sends forged mail to spam (${tag}=quarantine${pct < 100 ? `, only ${pct}%` : ''})${from}.`, `Move to ${tag}=reject once reports are clean.`, 3));
     else if (p === 'reject') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'warn', `DMARC ${tag}=reject applies to only ${pct}% of mail${from}.`, 'Raise pct to 100.', 3));
     else if (p !== 'none') out.push(finding('mail.dmarc', 'Spoofing enforcement (DMARC)', 'fail', `The DMARC record${from} has ${t.p === undefined ? 'no p= tag' : `an invalid p=${String(t.p).slice(0, 20)}`}, so receivers ignore it or treat it as monitor-only: forged mail is still delivered.`, 'Set p=quarantine or p=reject (p= must come right after v=DMARC1).', 3));

@@ -529,12 +529,12 @@ test('mxMatchesPolicy: exact names and one-label wildcards (RFC 8461 4.1)', asyn
   assert.equal(mxMatchesPolicy('example-com.mail.protection.outlook.com', ['*.mail.protection.outlook.com']), true);
 });
 
-test('scanEmail DMARC: missing/invalid p= is a fail, invalid inherited sp= falls back to p= (mocked DoH)', async () => {
+test('scanEmail DMARC: missing/invalid p= is a fail, an invalid sp= voids the record (RFC 7489 6.6.3) (mocked DoH)', async () => {
   const { scanEmail } = await import('../src/scan/email.js');
   const zone = {
     'nop.test': ['v=spf1 -all'], '_dmarc.nop.test': ['v=DMARC1; rua=mailto:d@nop.test'],
     'badp.test': ['v=spf1 -all'], '_dmarc.badp.test': ['v=DMARC1; p=rejected; rua=mailto:d@badp.test'],
-    'sub.badsp.test': ['v=spf1 -all'], '_dmarc.badsp.test': ['v=DMARC1; p=reject; sp=bogus; rua=mailto:d@badsp.test'],
+    'badsp.test': ['v=spf1 -all'], 'sub.badsp.test': ['v=spf1 -all'], '_dmarc.badsp.test': ['v=DMARC1; p=reject; sp=bogus; rua=mailto:d@badsp.test'],
     'bare.test': ['v=spf1 -all'], '_dmarc.bare.test': ['v=DMARC1; p=reject; rua=d@bare.test'],
     'two.test': ['v=spf1 -all'], '_dmarc.two.test': ['v=DMARC1; p=reject; rua=mailto:a@two.test,mailto:b@x.test!10m'],
   };
@@ -553,7 +553,9 @@ test('scanEmail DMARC: missing/invalid p= is a fail, invalid inherited sp= falls
     const b = await dmarc('badp.test');
     assert.equal(b.status, 'fail'); assert.match(b.detail, /invalid p=rejected/);
     const c = await dmarc('sub.badsp.test');
-    assert.equal(c.status, 'pass'); assert.match(c.detail, /p=reject\) \(inherited from badsp\.test\)/);
+    assert.equal(c.status, 'fail'); assert.match(c.detail, /\(inherited from badsp\.test\) has an invalid sp=bogus/);
+    const c2 = await dmarc('badsp.test'); // the domain itself too: receivers act as p=none
+    assert.equal(c2.status, 'fail'); assert.match(c2.detail, /invalid sp=bogus/);
     const rua = async (d) => (await scanEmail(d)).findings.find((f) => f.id === 'mail.dmarc.rua');
     assert.equal((await rua('bare.test'))?.status, 'warn'); // bare address: no reports
     assert.equal(await rua('two.test'), undefined); // valid URI list: no finding
