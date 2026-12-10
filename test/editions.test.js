@@ -67,6 +67,19 @@ test('audit log is hash-chained and detects tampering', async () => {
   assert.equal(v.ok, false); assert.equal(v.brokenAt, 2);
 });
 
+test('audit verification reports a garbled line as the break point instead of throwing', async () => {
+  _resetAuditForTests();
+  const file = join(await mkdtemp(join(tmpdir(), 'gnosis-')), 'audit.jsonl');
+  await audit(file, { event: 'scan', domain: 'a.mil' });
+  await audit(file, { event: 'scan', domain: 'b.mil' });
+  const lines = (await readFile(file, 'utf8')).trim().split('\n');
+  await writeFile(file, `${lines[0]}\n${lines[1].slice(0, 20)}\n`);
+  assert.deepEqual(await verifyAudit(file), { ok: false, brokenAt: 2, entries: 2 });
+  await writeFile(file, `${lines[0]}\nnull\n`);
+  assert.deepEqual(await verifyAudit(file), { ok: false, brokenAt: 2, entries: 2 });
+  _resetAuditForTests();
+});
+
 test('sign-in check asks the Cumulus://ID userinfo endpoint and rejects junk', async () => {
   assert.equal(userinfoUrl({}), 'https://id.cumuluscloud.app/realms/cumulus/protocol/openid-connect/userinfo');
   assert.equal(userinfoUrl({ GNOSIS_CID_ISSUER: 'https://ru-id.cumuluscloud.app/' }), 'https://ru-id.cumuluscloud.app/realms/cumulus/protocol/openid-connect/userinfo');

@@ -35,7 +35,12 @@ export async function verifyAudit(file) {
   let prev = GENESIS;
   const lines = (await readFile(file, 'utf8')).trim().split('\n').filter(Boolean);
   for (let i = 0; i < lines.length; i++) {
-    const { hash, ...body } = JSON.parse(lines[i]);
+    // A garbled or truncated line (a torn write, a hand edit) breaks the chain at that line; it must be
+    // reported as where the chain breaks, not crash the check.
+    let entry;
+    try { entry = JSON.parse(lines[i]); } catch { entry = null; }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { ok: false, brokenAt: i + 1, entries: lines.length };
+    const { hash, ...body } = entry;
     if (body.prev !== prev || hashOf(body) !== hash) return { ok: false, brokenAt: i + 1, entries: lines.length };
     prev = hash;
   }
