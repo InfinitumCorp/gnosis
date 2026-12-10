@@ -47,7 +47,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   When a valid `_mta-sts` is published and the domain has MX hosts, the policy at
   `https://mta-sts.<domain>/.well-known/mta-sts.txt` is fetched the way a sending server does (valid
   certificate, no redirects, HTTP 200). Only `mode: enforce` covering every MX passes; `testing`, `none`, or an
-  unreadable policy is a warning. A DMARC record without a valid `p=`, or with an `sp=` that is not none/quarantine/reject (receivers then act as `p=none`, RFC 7489 6.6.3), is a fail; a `rua=` that is a bare
+  unreadable policy is a warning; a policy missing a required field (`max_age` as an integer up to 31557600, or
+  an `mx:` line outside `mode: none`, RFC 8461 3.2) counts as unreadable, as senders discard it. A DMARC record without a valid `p=`, or with an `sp=` that is not none/quarantine/reject (receivers then act as `p=none`, RFC 7489 6.6.3), is a fail; a `rua=` that is a bare
   address rather than a `mailto:` URI is a warning (receivers send no reports to it).
 - AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).

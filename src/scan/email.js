@@ -128,7 +128,9 @@ export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 
 }
 
 // MTA-STS policy file (RFC 8461 3.2): "key: value" lines. Returns { mode, mx, maxAge } or null when the
-// body is not a valid STSv1 policy (wrong version, or a mode other than enforce/testing/none).
+// body is not a valid STSv1 policy: wrong version, a mode other than enforce/testing/none, max_age missing
+// or not an integer 0..31557600, or no mx line in enforce/testing mode. All of these are required fields,
+// and senders (e.g. postfix-mta-sts-resolver) discard such a policy as a fetch error.
 export function parseMtaStsPolicy(body) {
   const kv = { mx: [] };
   for (const line of String(body || '').split(/\r?\n/)) {
@@ -140,7 +142,9 @@ export function parseMtaStsPolicy(body) {
   }
   const mode = String(kv.mode || '').toLowerCase();
   if (kv.version !== 'STSv1' || !['enforce', 'testing', 'none'].includes(mode)) return null;
-  return { mode, mx: kv.mx, maxAge: Number(kv.max_age) || null };
+  if (!/^\d{1,10}$/.test(kv.max_age || '') || Number(kv.max_age) > 31557600) return null;
+  if (mode !== 'none' && !kv.mx.length) return null;
+  return { mode, mx: kv.mx, maxAge: Number(kv.max_age) };
 }
 
 // TXT records that are an _mta-sts / _smtp._tls record: the version must be followed by optional

@@ -495,8 +495,16 @@ test('parseMtaStsPolicy reads mode, mx and max_age; rejects invalid policies', a
   const { parseMtaStsPolicy } = await import('../src/scan/email.js');
   assert.deepEqual(parseMtaStsPolicy('version: STSv1\r\nmode: enforce\r\nmx: mail.example.com\r\nmx: *.Example.net\r\nmax_age: 86400\r\n'),
     { mode: 'enforce', mx: ['mail.example.com', '*.example.net'], maxAge: 86400 });
-  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: testing\n').mode, 'testing');
-  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: TESTING\n').mode, 'testing');
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: testing\nmx: mx.a.com\nmax_age: 0\n').mode, 'testing');
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: TESTING\nmx: mx.a.com\nmax_age: 604800\n').mode, 'testing');
+  assert.deepEqual(parseMtaStsPolicy('version: STSv1\nmode: none\nmax_age: 86400\n'), { mode: 'none', mx: [], maxAge: 86400 });
+  // max_age and (outside mode: none) mx are required (RFC 8461 3.2); senders discard such policies.
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: enforce\nmx: mx.a.com\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: enforce\nmx: mx.a.com\nmax_age: 1d\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: enforce\nmx: mx.a.com\nmax_age: -1\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: enforce\nmx: mx.a.com\nmax_age: 31557601\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: enforce\nmax_age: 86400\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: testing\nmax_age: 86400\n'), null);
   assert.equal(parseMtaStsPolicy('version: STSv2\nmode: enforce\n'), null);
   assert.equal(parseMtaStsPolicy('version: STSv1\nmode: strict\n'), null);
   assert.equal(parseMtaStsPolicy('<html><body>Not found</body></html>'), null);
@@ -507,7 +515,7 @@ test('fetchMtaStsPolicy: 200 + valid policy, non-200/redirect/bad cert are probl
   const { fetchMtaStsPolicy } = await import('../src/scan/email.js');
   const ok = async () => true;
   const res = (status, body) => async () => new Response(body, { status });
-  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(200, 'version: STSv1\nmode: testing\n') })).policy.mode, 'testing');
+  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(200, 'version: STSv1\nmode: testing\nmx: mx.a.com\nmax_age: 86400\n') })).policy.mode, 'testing');
   assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(404, 'nope') })).problem, /HTTP 404/);
   assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(301, '') })).problem, /redirects/);
   assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(200, '<html>soft 404</html>') })).problem, /not a valid/);
