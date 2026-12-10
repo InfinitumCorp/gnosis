@@ -631,6 +631,44 @@ test('scanEmail SPF: a broken include is a fail (mocked DoH)', async () => {
   }
 });
 
+test('spfLookupCount collects pass-qualified includes whose record passes everyone (+all, wide range)', async () => {
+  const zone = {
+    'plus.test': ['v=spf1 +all'], 'bare.test': ['v=spf1 all'], 'wide.test': ['v=spf1 ip4:0.0.0.0/1 ip4:128.0.0.0/1 -all'],
+    'ok.test': ['v=spf1 ip4:192.0.2.1 -all'], 'outer.test': ['v=spf1 include:plus.test -all'], 'red.test': ['v=spf1 include:bare.test'],
+  };
+  const look = async (n) => zone[n] ?? [];
+  const run = async (rec) => { const open = []; await spfLookupCount(rec, look, { open }); return open; };
+  assert.deepEqual(await run('v=spf1 include:ok.test include:plus.test -all'), [{ name: 'plus.test', term: '+all' }]);
+  assert.deepEqual(await run('v=spf1 +include:bare.test -all'), [{ name: 'bare.test', term: 'all' }]);
+  assert.deepEqual(await run('v=spf1 include:wide.test ~all'), [{ name: 'wide.test', term: 'ip4:0.0.0.0/1' }]);
+  assert.deepEqual(await run('v=spf1 include:outer.test -all'), [{ name: 'plus.test', term: '+all' }], 'nested pass includes');
+  assert.deepEqual(await run('v=spf1 redirect=red.test'), [{ name: 'bare.test', term: 'all' }], 'includes inside a redirect target');
+  assert.deepEqual(await run('v=spf1 include:ok.test -all'), []);
+  assert.deepEqual(await run('v=spf1 -include:plus.test ~include:plus.test ?include:plus.test -all'), [], 'non-pass qualifiers do not authorize');
+  assert.deepEqual(await run('v=spf1 -all include:plus.test'), [], 'after the all is never evaluated');
+  assert.deepEqual(await run('v=spf1 -include:outer.test -all'), [], 'nested under a fail-qualified include');
+});
+
+test('scanEmail SPF: an include that passes everyone is a fail (mocked DoH)', async () => {
+  const { scanEmail } = await import('../src/scan/email.js');
+  const txt = { 'oi.test': ['v=spf1 include:_spf.vendor.test -all'], '_spf.vendor.test': ['v=spf1 ip4:192.0.2.0/24 +all'] };
+  const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
+  process.env.GNOSIS_OFFLINE = '0';
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    const name = u.searchParams.get('name').replace(/\.$/, ''), type = u.searchParams.get('type');
+    const Answer = type === 'TXT' ? (txt[name] || []).map((r) => ({ type: 16, data: `"${r}"` })) : [];
+    return new Response(JSON.stringify({ Status: 0, Answer }), { status: 200 });
+  };
+  try {
+    const f = (await scanEmail('oi.test')).findings.find((x) => x.id === 'mail.spf');
+    assert.equal(f.status, 'fail'); assert.match(f.detail, /includes _spf\.vendor\.test, whose record contains \+all/);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
+  }
+});
+
 test('caaFromSystem: tag read from the key, empty issue value kept as issue', async () => {
   const { caaFromSystem } = await import('../src/scan/resolve.js');
   assert.deepEqual(caaFromSystem({ critical: 0, type: 'CAA', issue: 'letsencrypt.org' }), { tag: 'issue', value: 'letsencrypt.org' });
