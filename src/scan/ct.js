@@ -7,9 +7,12 @@ const RISKY = /(^|[.-])(dev|test|staging|stage|uat|qa|old|legacy|backup|bak|tmp|
 
 export function summarizeCt(entries, domain, now = Date.now()) {
   const names = new Map(); // name -> latest not_after
+  let wildcard = false; // a certificate for exactly *.<domain> (not *.<domain>.au, not *.sub.<domain>)
   for (const e of entries) {
     for (const raw of String(e.name_value || '').split('\n')) {
-      const n = raw.trim().toLowerCase().replace(/^\*\./, '');
+      const lower = raw.trim().toLowerCase();
+      if (lower === `*.${domain}`) wildcard = true;
+      const n = lower.replace(/^\*\./, '');
       if (n !== domain && !n.endsWith(`.${domain}`)) continue; // not look-alikes such as notexample.com
       if (!/^[a-z0-9_.-]+$/.test(n)) continue; // e-mail SANs (S/MIME certs: user@mail.example.com) and junk are not hosts
       const exp = Date.parse(e.not_after || '') || 0;
@@ -20,7 +23,6 @@ export function summarizeCt(entries, domain, now = Date.now()) {
   const live = all.filter((n) => names.get(n) > now);
   // Shortest names first: the report shows a handful, and admin.example.com says more than a 32-hex host.
   const risky = all.filter((n) => RISKY.test(n.slice(0, -domain.length))).sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
-  const wildcard = entries.some((e) => String(e.name_value || '').includes(`*.${domain}`));
   return { total: all.length, live: live.length, risky, wildcard, sample: all.slice(0, 40) };
 }
 

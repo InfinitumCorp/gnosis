@@ -682,3 +682,10 @@ test('hstsFinding: max-age=0 switches HSTS off (fail), short is warn, 180+ days 
   assert.equal(hstsFinding('max-age=31536000; includeSubDomains').status, 'pass');
   assert.equal(hstsFinding('max-age=0').id, 'web.h.strict-transport-security');
 });
+
+test('summarizeCt: wildcard means a certificate for exactly *.domain (any case), not *.domain.au', async () => {
+  const { summarizeCt } = await import('../src/scan/ct.js');
+  assert.equal(summarizeCt([{ name_value: 'www.acme.com\n*.acme.com.au' }], 'acme.com').wildcard, false);
+  assert.equal(summarizeCt([{ name_value: '*.shop.acme.com' }], 'acme.com').wildcard, false);
+  assert.equal(summarizeCt([{ name_value: 'www.acme.com\n*.ACME.com' }], 'acme.com').wildcard, true);
+});
