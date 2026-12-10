@@ -196,7 +196,10 @@ export async function handle(req, res) {
         return send(res, 200, { ...hit.scan, cached: true });
       }
       const ip = rateKey(clientIp(req));
-      if (!allow(ip)) return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' });
+      if (!allow(ip)) {
+        if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.refused', reason: 'rate-limit', domain, sub: who?.sub || null, ip: clientIp(req) });
+        return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' });
+      }
       // Identical scans already running are shared rather than started again (each one queues GDELT calls).
       let job = inflight.get(key);
       if (!job) {
@@ -206,7 +209,12 @@ export async function handle(req, res) {
         inflight.set(key, job);
       }
       let scan;
-      try { scan = await job; } catch (e) { if (e.status === 400) refund(ip); throw e; }
+      try { scan = await job; } catch (e) {
+        if (e.status === 400) refund(ip);
+        // MIL audits every scan: one that failed still contacted (or tried to contact) the target.
+        if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.failed', reason: e.status === 400 ? 'bad-input' : 'error', domain, sub: who?.sub || null, ip: clientIp(req) });
+        throw e;
+      }
       if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan', domain, sub: who?.sub || null, ip: clientIp(req), grade: scan.overall.grade });
       return send(res, 200, scan);
     }

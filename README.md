@@ -14,7 +14,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   (`HEAD` is refused on `/api/scan` and `/api/seal` so it cannot start a scan).
 - `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
 - Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
-  `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log, no analytics, no public seals).
+  `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log of every scan attempt: run, cached, failed, or refused as out of scope or over the rate limit; no analytics, no public seals).
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
   `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
   signed by another key, or a link that could not be read (truncated or garbled).
