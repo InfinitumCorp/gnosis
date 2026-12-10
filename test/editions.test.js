@@ -80,6 +80,29 @@ test('audit verification reports a garbled line as the break point instead of th
   _resetAuditForTests();
 });
 
+test('audit chains onto the file as it is now (shared log, rotated log, log past the 64 KB tail)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gnosis-'));
+  const file = join(dir, 'audit.jsonl');
+  await audit(file, { event: 'scan', domain: 'a.mil' });
+  // Another writer (the CLI, a second server) appends to the same log: the next entry must chain onto it.
+  const other = join(dir, 'other.jsonl');
+  await writeFile(other, await readFile(file, 'utf8'));
+  await audit(other, { event: 'scan', domain: 'cli.mil' });
+  await writeFile(file, await readFile(other, 'utf8'));
+  await audit(file, { event: 'scan', domain: 'b.mil' });
+  assert.deepEqual(await verifyAudit(file), { ok: true, entries: 3 });
+  // The log is rotated away: a fresh file starts a fresh chain.
+  await writeFile(file, '');
+  const first = await audit(file, { event: 'scan', domain: 'c.mil' });
+  assert.equal(first.prev, '0'.repeat(64));
+  // Many entries, well past the bytes tail() reads, and one entry larger than that window.
+  const big = join(dir, 'big.jsonl');
+  for (let i = 0; i < 40; i++) await audit(big, { event: 'scan', domain: `d${i}.mil`, note: 'x'.repeat(3000) });
+  await audit(big, { event: 'scan', domain: 'huge.mil', note: 'y'.repeat(70 * 1024) });
+  await audit(big, { event: 'scan', domain: 'after.mil' });
+  assert.deepEqual(await verifyAudit(big), { ok: true, entries: 42 });
+});
+
 test('sign-in check asks the Cumulus://ID userinfo endpoint and rejects junk', async () => {
   assert.equal(userinfoUrl({}), 'https://id.cumuluscloud.app/realms/cumulus/protocol/openid-connect/userinfo');
   assert.equal(userinfoUrl({ GNOSIS_CID_ISSUER: 'https://ru-id.cumuluscloud.app/' }), 'https://ru-id.cumuluscloud.app/realms/cumulus/protocol/openid-connect/userinfo');

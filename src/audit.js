@@ -21,11 +21,9 @@ async function tail(file) {
     const len = Math.min(size, TAIL_BYTES);
     const buf = Buffer.alloc(len);
     await fh.read(buf, 0, len, size - len);
-    let lines = buf.toString('utf8').trim().split('
-').filter(Boolean);
+    let lines = buf.toString('utf8').trim().split('\n').filter(Boolean);
     if (len < size) lines = lines.slice(1); // the first line of a partial read may be cut
-    if (!lines.length) return size ? JSON.parse((await readFile(file, 'utf8')).trim().split('
-').at(-1)).hash : GENESIS;
+    if (!lines.length) return size ? JSON.parse((await readFile(file, 'utf8')).trim().split('\n').at(-1)).hash : GENESIS;
     return JSON.parse(lines.at(-1)).hash;
   } finally { await fh.close(); }
 }
