@@ -225,6 +225,9 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.equal(revealsVersion('edge 10.0.0.1'), false);
   assert.equal(revealsVersion('nginx/1.18.0 (10.0.0.1)'), true);
   assert.equal(revealsVersion('Apache/2.4'), true);
+  // Four dotted numbers after a product name are a version, not an address.
+  assert.equal(revealsVersion('Kestrel/5.0.0.0'), true);
+  assert.equal(revealsVersion('Apache/2.4.6.1'), true);
 });
 
 test('refusedScan: bot-wall, WAF, geo-block and error statuses are not the site', async () => {

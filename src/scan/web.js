@@ -181,8 +181,9 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
 
 // A Server / X-Powered-By value that names a software version (nginx/1.18.0, Microsoft-IIS/10.0, PHP/8.1),
 // as opposed to opaque edge identifiers such as "ECS (dcb/7F84)".
-// An IPv4 address in the header (nic.ru sends "Server: 31.177.76.4") names a host, not a software version.
-export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || '').replace(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/g, ''));
+// An IPv4 address in the header (nic.ru sends "Server: 31.177.76.4") names a host, not a software version;
+// four numbers glued to a product name ("Kestrel/5.0.0.0", "Apache/2.4.6.1") are still a version.
+export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || '').replace(/(?<![\w./-])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])/g, ''));
 
 // Statuses a bot wall, WAF or geo-block answers with instead of the site: 406 (ModSecurity's default
 // block), 418, 423 (nic.ru's JavaScript challenge page), 429 (rate limit), 451 (blocked for legal reasons)
