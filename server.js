@@ -110,6 +110,23 @@ export function refund(ip) {
 // a signed, embeddable badge saying so would look like an endorsement, so none is issued.
 export const sealable = (scan) => Number.isFinite(scan?.overall?.score);
 
+// Core checks a seal's grade must include. A check that could not complete (both web ports timed out, an
+// SPF or DMARC lookup that did not finish, a section that ran out of time) carries no weight, so the grade
+// is computed from what is left: a host that drops this scanner's traffic would otherwise get a signed
+// A without its website or a missing DMARC ever being graded. Returns the names of the missing checks
+// ([] = complete). A domain with no public web address has no website to grade; a failed lookup is a gap.
+const GRADED = ['pass', 'warn', 'fail'];
+export function sealGaps(scan) {
+  const all = Object.values(scan?.sections || {}).flatMap((s) => s?.findings || []);
+  const graded = (id) => all.some((f) => f.id === id && GRADED.includes(f.status));
+  const gaps = [];
+  const noWebsite = ['none', 'private'].includes(scan?.sections?.web?.facts?.skipped);
+  if (!noWebsite && (!graded('web.tls') || all.some((f) => f.id === 'web.headers'))) gaps.push('website (HTTPS and security headers)');
+  if (!graded('mail.spf')) gaps.push('SPF');
+  if (!graded('mail.dmarc')) gaps.push('DMARC');
+  return gaps;
+}
+
 function send(res, status, body, headers = {}) {
   const isBuf = Buffer.isBuffer(body);
   const payload = isBuf || typeof body === 'string' ? body : JSON.stringify(body);
@@ -229,6 +246,8 @@ export async function handle(req, res) {
       const hit = domain && cache.get(`${domain}|${name}`);
       if (!hit || Date.now() - hit.at >= CACHE_MS) return send(res, 404, { error: 'Run a scan first; seals are issued only for a scan from the last 10 minutes.' });
       if (!sealable(hit.scan)) return send(res, 409, { error: 'This scan could not grade anything (no check completed), so there is nothing to seal. Scan again later.' });
+      const gaps = sealGaps(hit.scan);
+      if (gaps.length) return send(res, 409, { error: `This scan could not complete every core check (${gaps.join(', ')}), so its grade is incomplete and no seal is issued. Scan again in 10 minutes.` });
       const seal = issueSeal(hit.scan);
       const token = encodeSeal(seal);
       return send(res, 200, { seal, token, verifyUrl: `${CONFIG.publicOrigin}/verify.html#${token}`, badgeUrl: `${CONFIG.publicOrigin}/badge/${token}.svg` });

@@ -409,6 +409,9 @@ export async function scanWeb(domain) {
     let onWww = false;
     if (noAddress) { try { await assertPublicHost(www); onWww = true; } catch { /* report the original reason */ } }
     if (!onWww) {
+      // Why the website was skipped: 'none' (no address) and 'private' (not a public address) are answers
+      // about the domain; 'unknown' (the lookup itself failed) is not, so a seal is not issued on it.
+      facts.skipped = noAddress ? 'none' : e.message === 'resolves to a non-public address' ? 'private' : 'unknown';
       out.push(finding('web.reach', 'Website reachable', 'info', `Website checks skipped: ${e.message}.`, null, 0));
       return { findings: out, facts };
     }
