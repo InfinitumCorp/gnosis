@@ -39,8 +39,12 @@ export async function domainExists(domain, lookup = tryDns) {
 // Which authorities a CAA set allows. Only `issue` restricts ordinary certificates (RFC 8659 4.2-4.3):
 // `issuewild` alone limits wildcard certificates and leaves every other name open, and iodef restricts
 // nothing. issuers=[] with restricts=true means issuance is forbidden (issue ";"). wildOnly marks a set
-// that has issuewild but no issue.
+// that has issuewild but no issue. A critical property whose tag a CA does not know forbids every CA from
+// issuing (RFC 8659 4.1), so it locks issuance; criticalTag names it.
+const KNOWN_CAA_TAGS = new Set(['issue', 'issuewild', 'iodef', 'issuemail', 'issuevmc', 'contactemail', 'contactphone']);
 export function caaPolicy(answers) {
+  const crit = answers.find((r) => r.critical && !KNOWN_CAA_TAGS.has(r.tag));
+  if (crit) return { restricts: true, issuers: [], wildOnly: false, criticalTag: crit.tag || '(unreadable)' };
   const issue = answers.filter((r) => r.tag === 'issue');
   const issuers = [...new Set(issue.map((r) => String(r.value).split(';')[0].trim().toLowerCase()).filter(Boolean))].sort(); // CA names are case-insensitive; sorted so the report does not change with answer order
   return { restricts: issue.length > 0, issuers, wildOnly: !issue.length && answers.some((r) => r.tag === 'issuewild') };
@@ -77,10 +81,12 @@ export async function scanDns(domain, lookup = tryDns) {
 
   if (!caa) out.push(unknown('dns.caa', 'Certificate issuance locked (CAA)'));
   else {
-    const { restricts, issuers, wildOnly } = caaPolicy(caa.answers);
+    const { restricts, issuers, wildOnly, criticalTag } = caaPolicy(caa.answers);
     const where = caa.at && caa.at !== domain ? ` (inherited from ${caa.at})` : '';
     out.push(caa.answers.length && restricts
-      ? finding('dns.caa', 'Certificate issuance locked (CAA)', 'pass', issuers.length
+      ? finding('dns.caa', 'Certificate issuance locked (CAA)', 'pass', criticalTag
+        ? `No certificate authority may issue certificates${where}: the critical CAA property '${criticalTag}' is unknown to certificate authorities, so they must refuse (RFC 8659 4.1). Remove the critical flag if you still need certificates.`
+        : issuers.length
         ? `Only these authorities may issue certificates${where}: ${issuers.join(', ')}.`
         : `No certificate authority may issue certificates${where}.`, null, 1)
       : wildOnly

@@ -22,6 +22,9 @@ const unquote = (s) => {
   return parts ? parts.map((p) => p.slice(1, -1).replace(/\\(.)/g, '$1')).join('') : String(s);
 };
 
+// A CAA property; critical: true only when the issuer-critical flag (128) is set (RFC 8659 4.1).
+const caaRecord = (flags, tag, value) => ({ tag: String(tag).toLowerCase(), value, ...(Number(flags) & 128 ? { critical: true } : {}) });
+
 export function parseAnswer(type, data) {
   if (type === 'TXT') return unquote(data);
   if (type === 'MX') { const [pri, ...host] = String(data).trim().split(/\s+/); return { priority: Number(pri), exchange: host.join(' ').replace(/\.$/, '') }; }
@@ -30,9 +33,9 @@ export function parseAnswer(type, data) {
     // Generic RFC 3597 form (\# <len> <hex>), sent by some DoH resolvers: flags(1) taglen(1) tag value.
     const b = Buffer.from(String(data).trim().replace(/^\\#\s+\d+/, '').replace(/\s+/g, ''), 'hex');
     const n = b[1] || 0;
-    return b.length >= 2 + n ? { tag: b.subarray(2, 2 + n).toString('latin1').toLowerCase(), value: b.subarray(2 + n).toString('utf8') } : { tag: '', value: String(data) };
+    return b.length >= 2 + n ? caaRecord(b[0], b.subarray(2, 2 + n).toString('latin1'), b.subarray(2 + n).toString('utf8')) : { tag: '', value: String(data) };
   }
-  if (type === 'CAA') { const m = String(data).match(/^\s*\d+\s+(\w+)\s+"?([^"]*)"?/); return m ? { tag: m[1].toLowerCase(), value: m[2] } : { tag: '', value: String(data) }; }
+  if (type === 'CAA') { const m = String(data).match(/^\s*(\d+)\s+(\w+)\s+"?([^"]*)"?/); return m ? caaRecord(m[1], m[2], m[3]) : { tag: '', value: String(data) }; }
   return String(data);
 }
 
@@ -57,7 +60,7 @@ async function viaDoh(name, type, timeoutMs) {
 // value: 'issue ""' (empty value, no CA may issue) must stay an issue record, not become iodef.
 export function caaFromSystem(c) {
   const tag = Object.keys(c || {}).find((k) => k !== 'critical' && k !== 'type');
-  return tag ? { tag: tag.toLowerCase(), value: String(c[tag] ?? '') } : { tag: '', value: '' };
+  return tag ? caaRecord(c.critical, tag, String(c[tag] ?? '')) : { tag: '', value: '' };
 }
 
 async function viaSystem(name, type) {

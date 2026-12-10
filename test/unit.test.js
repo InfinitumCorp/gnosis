@@ -174,6 +174,18 @@ test('CAA climbs to the parent domain and iodef alone does not restrict issuance
   assert.deepEqual(caaPolicy([{ tag: 'issue', value: ';' }]), { restricts: true, issuers: [], wildOnly: false });
   assert.deepEqual(caaPolicy([{ tag: 'issuewild', value: 'digicert.com' }]), { restricts: false, issuers: [], wildOnly: true });
   assert.deepEqual(caaPolicy([{ tag: 'issue', value: 'digicert.com; cansignhttpexchanges=yes' }, { tag: 'issuewild', value: 'letsencrypt.org' }]), { restricts: true, issuers: ['digicert.com'], wildOnly: false });
+  // RFC 8659 4.1: a critical property with a tag CAs do not know forbids every CA from issuing
+  assert.deepEqual(caaPolicy([{ tag: 'iodef', value: 'mailto:a@b.c' }, { tag: 'tbs', value: 'x', critical: true }]), { restricts: true, issuers: [], wildOnly: false, criticalTag: 'tbs' });
+  assert.deepEqual(caaPolicy([{ tag: 'issue', value: 'letsencrypt.org', critical: true }]), { restricts: true, issuers: ['letsencrypt.org'], wildOnly: false }, 'a known critical tag is ordinary');
+  assert.deepEqual(caaPolicy([{ tag: 'tbs', value: 'x' }]), { restricts: false, issuers: [], wildOnly: false }, 'a non-critical unknown tag is ignored');
+  const { parseAnswer } = await import('../src/scan/resolve.js');
+  assert.deepEqual(parseAnswer('CAA', '128 tbs "x"'), { tag: 'tbs', value: 'x', critical: true });
+  assert.deepEqual(parseAnswer('CAA', '\\# 7 80 03 74 62 73 78 79'), { tag: 'tbs', value: 'xy', critical: true });
+  const { scanDns } = await import('../src/scan/dns.js');
+  const caaLookup = async (n, t) => ({ answers: t === 'CAA' && n === 'acme.com' ? [{ tag: 'tbs', value: 'x', critical: true }] : [] });
+  const caaFinding = (await scanDns('acme.com', caaLookup)).findings.find((f) => f.id === 'dns.caa');
+  assert.equal(caaFinding.status, 'pass');
+  assert.match(caaFinding.detail, /critical CAA property 'tbs'/);
 });
 
 test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async () => {
@@ -702,7 +714,7 @@ test('caaFromSystem: tag read from the key, empty issue value kept as issue', as
   assert.deepEqual(caaFromSystem({ critical: 0, type: 'CAA', issue: 'letsencrypt.org' }), { tag: 'issue', value: 'letsencrypt.org' });
   assert.deepEqual(caaFromSystem({ critical: 0, issue: '' }), { tag: 'issue', value: '' });
   assert.deepEqual(caaFromSystem({ critical: 0, issuewild: ';' }), { tag: 'issuewild', value: ';' });
-  assert.deepEqual(caaFromSystem({ critical: 128, iodef: 'mailto:a@b.c' }), { tag: 'iodef', value: 'mailto:a@b.c' });
+  assert.deepEqual(caaFromSystem({ critical: 128, iodef: 'mailto:a@b.c' }), { tag: 'iodef', value: 'mailto:a@b.c', critical: true });
   assert.deepEqual(caaFromSystem({ critical: 0, contactemail: 'a@b.c' }), { tag: 'contactemail', value: 'a@b.c' });
 });
 
