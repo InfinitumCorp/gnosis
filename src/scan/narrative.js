@@ -123,7 +123,11 @@ export async function scanNarrative(domain, name) {
   }
 
   if (vol.status === 'rejected' && tone.status === 'rejected' && arts.status === 'rejected') {
-    out.push(finding('nar.available', 'Narrative intelligence', 'info', 'The global news index did not answer in time. Try again shortly.', null, 0));
+    // GDELT answers a query it will not run (e.g. a name too short to search) with text instead of JSON.
+    const rejected = [vol, tone, arts].every((x) => /not JSON/.test(x.reason?.message || ''));
+    out.push(finding('nar.available', 'Narrative intelligence', 'info', rejected
+      ? `The global news index answered with an error instead of results for “${org}”. A fuller organization name may work.`
+      : 'The global news index did not answer in time. Try again shortly.', null, 0));
     return { findings: out, facts };
   }
 

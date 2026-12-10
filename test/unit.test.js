@@ -636,3 +636,20 @@ test('readFailure: certificate rejections and timeouts in a few words', async ()
   assert.equal(readFailure(new Error('Client network socket disconnected before secure TLS connection was established')), 'TLS handshake failed');
   assert.equal(readFailure(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })), 'connection reset');
 });
+
+test('narrative: a query GDELT answers with error text is not reported as a timeout', async () => {
+  const { scanNarrative } = await import('../src/scan/narrative.js');
+  const orig = globalThis.fetch;
+  globalThis.fetch = async () => new Response('The specified phrase is too short.', { status: 200, headers: { 'content-type': 'text/html' } });
+  const gap = process.env.GNOSIS_GDELT_GAP_MS;
+  process.env.GNOSIS_GDELT_GAP_MS = '0';
+  try {
+    const r = await scanNarrative('qx-test.com', 'Qx');
+    const f = r.findings.find((x) => x.id === 'nar.available');
+    assert.match(f.detail, /answered with an error/);
+    assert.doesNotMatch(f.detail, /in time/);
+  } finally {
+    globalThis.fetch = orig;
+    if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
+  }
+});
