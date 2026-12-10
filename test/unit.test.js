@@ -582,6 +582,16 @@ test('referrerPolicyLeaks: last recognised token wins; unsafe-url and no-referre
   assert.equal(referrerPolicyLeaks(''), null);
 });
 
+test('referrerPolicyRecognised: a header naming no known policy is ignored by browsers', async () => {
+  const { referrerPolicyRecognised } = await import('../src/scan/web.js');
+  assert.equal(referrerPolicyRecognised('strict-origin-when-cross-origin'), true);
+  assert.equal(referrerPolicyRecognised('foo, No-Referrer'), true);
+  assert.equal(referrerPolicyRecognised('foo'), false);
+  assert.equal(referrerPolicyRecognised('no-referrer; strict'), false);
+  assert.equal(referrerPolicyRecognised(''), false);
+  assert.equal(referrerPolicyRecognised(null), false);
+});
+
 test('summarizeCt ignores e-mail SANs from S/MIME certificates', () => {
   const s = summarizeCt([
     { name_value: 'dev@mail.example.com\nmail.example.com', not_after: '2999-01-01T00:00:00' },

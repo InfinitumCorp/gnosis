@@ -207,6 +207,12 @@ export function referrerPolicyLeaks(v) {
   return last === 'unsafe-url' || last === 'no-referrer-when-downgrade' ? last : null;
 }
 
+// Does Referrer-Policy hold any token browsers recognise? With none ('foo', empty), browsers ignore the
+// header and fall back to their default (W3C Referrer Policy 11.1), exactly as if it were missing.
+export function referrerPolicyRecognised(v) {
+  return String(v ?? '').split(',').some((t) => REFERRER_TOKENS.includes(t.trim().toLowerCase()));
+}
+
 // X-Content-Type-Options turns sniffing off only when its first comma-split value is 'nosniff'
 // (Fetch 'determine nosniff'), so 'foo, nosniff' is ignored by browsers.
 export function nosniffEnabled(v) {
@@ -383,6 +389,10 @@ export async function scanWeb(domain) {
         }
         if (name === 'x-content-type-options' && v && !nosniffEnabled(v)) {
           out.push(finding(`web.h.${name}`, label, 'warn', `X-Content-Type-Options is "${v.slice(0, 40)}", which browsers ignore; only "nosniff" is recognised.`, fix, w));
+          continue;
+        }
+        if (name === 'referrer-policy' && v && !referrerPolicyRecognised(v)) {
+          out.push(finding(`web.h.${name}`, label, 'warn', `Referrer-Policy is "${v.slice(0, 40)}", which browsers ignore because it names no known policy. ${risk}`, fix, w));
           continue;
         }
         if (name === 'referrer-policy' && v && referrerPolicyLeaks(v)) {
