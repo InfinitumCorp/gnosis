@@ -38,6 +38,7 @@ test('literal keys are rejected, never echoed, and bad entries are skipped', () 
   for (const h of ['X-Auth-Token', 'x-api-secret', 'Cookie', 'X-Goog-Api-Key', 'api_key']) assert.throws(() => validateEntry({ ...MISTRAL, headers: { [h]: secret } }), /secret header/);
   for (const k of ['api-key', 'accessToken', 'client_secret']) assert.throws(() => validateEntry({ ...MISTRAL, [k]: secret }), /literal key/);
   assert.throws(() => validateEntry({ ...MISTRAL, baseUrl: `https://x.com/v1?access_token=${secret}` }), /credentials/);
+  for (const v of ['Bearer abc.def', 'sk-ant-0123456789abcdef', 'AIzaSyD0123456789', 'gsk_0123456789abcdef']) assert.throws(() => validateEntry({ ...MISTRAL, headers: { 'X-Org': v } }), /looks like it holds a key/);
   const ok = validateEntry({ ...MISTRAL, headers: { 'HTTP-Referer': 'https://a.b', 'X-Title': 'g', 'anthropic-version': '2023-06-01', 'OpenAI-Organization': 'org' } });
   assert.equal(Object.keys(ok.headers).length, 4);
 });

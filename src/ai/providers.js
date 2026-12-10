@@ -8,6 +8,9 @@ const ENV_RE = /^[A-Z_][A-Z0-9_]*$/;
 const KEY_FIELDS = /^(api[-_]?key|key|(access[-_]?|auth[-_]?)?token|(client[-_]?)?secret|password|authorization|bearer)$/i;
 // Any header named like a credential (x-auth-token, x-api-secret, cookie, ...), not only the well-known ones.
 const SECRET_HEADER = /^(proxy-)?authorization$|^cookie$|api[-_]?key|token|secret|passw/i;
+// Values that are plainly credentials: a Bearer/Basic scheme or a well-known key prefix (OpenAI/Anthropic sk-,
+// Google AIza, Groq gsk_, GitHub ghp_/github_pat_, xAI xai-, Hugging Face hf_).
+const SECRET_VALUE = /^\s*(bearer|basic)\s+\S|^\s*(sk-|sk_|aiza|gsk_|ghp_|github_pat_|xai-|hf_)\S{8,}/i;
 
 function models(v, field) {
   if (v === undefined || v === 'auto') return 'auto';
@@ -25,6 +28,8 @@ export function validateEntry(e) {
   const headers = {};
   for (const [h, v] of Object.entries(e.headers || {})) {
     if (SECRET_HEADER.test(h)) throw new Error(`"${name}": secret header "${h}" is not allowed; use apiKeyEnv`);
+    // A key pasted as the value of an innocent-looking header (X-Org: sk-...) is refused as well.
+    if (SECRET_VALUE.test(String(v))) throw new Error(`"${name}": header "${h}" looks like it holds a key; use apiKeyEnv`);
     headers[h] = String(v);
   }
   if (e.apiKeyEnv !== undefined && (typeof e.apiKeyEnv !== 'string' || !ENV_RE.test(e.apiKeyEnv) || /^(sk-|AIza|gsk_)/.test(e.apiKeyEnv))) {
