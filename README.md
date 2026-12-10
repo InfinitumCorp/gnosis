@@ -18,6 +18,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
   `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
   signed by another key, or a link that could not be read (truncated or garbled).
+  `/api/seal` answers 409 for a scan that graded nothing (every check unreachable, overall grade `–`).
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
   IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, refund, scanLimit, rateKey, publicOrigin, _sizesForTests } from '../server.js';
+import { handle, allow, refund, scanLimit, rateKey, publicOrigin, sealable, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -195,4 +195,12 @@ test('publicOrigin: seal links never get a double slash; junk falls back to loca
   assert.equal(publicOrigin('', 9000), 'http://localhost:9000');
   assert.equal(publicOrigin('gnosis.example', 8787), 'http://localhost:8787');
   assert.equal(publicOrigin('javascript:alert(1)', 8787), 'http://localhost:8787');
+});
+
+test('sealable: no seal for a scan that graded nothing (overall score null)', () => {
+  assert.equal(sealable({ overall: { score: 72, grade: 'C' } }), true);
+  assert.equal(sealable({ overall: { score: 0, grade: 'F' } }), true);
+  assert.equal(sealable({ overall: { score: null, grade: '–' } }), false);
+  assert.equal(sealable({}), false);
+  assert.equal(sealable(null), false);
 });

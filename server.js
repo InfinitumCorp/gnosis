@@ -106,6 +106,10 @@ export function refund(ip) {
   if (list?.length) list.pop();
 }
 
+// A seal vouches for a grade. A scan where no check completed has no overall score (grade '–'):
+// a signed, embeddable badge saying so would look like an endorsement, so none is issued.
+export const sealable = (scan) => Number.isFinite(scan?.overall?.score);
+
 function send(res, status, body, headers = {}) {
   const isBuf = Buffer.isBuffer(body);
   const payload = isBuf || typeof body === 'string' ? body : JSON.stringify(body);
@@ -216,6 +220,7 @@ export async function handle(req, res) {
       const name = nameParam(url);
       const hit = domain && cache.get(`${domain}|${name}`);
       if (!hit || Date.now() - hit.at >= CACHE_MS) return send(res, 404, { error: 'Run a scan first; seals are issued only for a scan from the last 10 minutes.' });
+      if (!sealable(hit.scan)) return send(res, 409, { error: 'This scan could not grade anything (no check completed), so there is nothing to seal. Scan again later.' });
       const seal = issueSeal(hit.scan);
       const token = encodeSeal(seal);
       return send(res, 200, { seal, token, verifyUrl: `${CONFIG.publicOrigin}/verify.html#${token}`, badgeUrl: `${CONFIG.publicOrigin}/badge/${token}.svg` });
