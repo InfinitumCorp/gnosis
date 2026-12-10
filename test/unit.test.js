@@ -826,3 +826,17 @@ test('isSpfRecord: "v=spf1" must be followed by a space or the end (RFC 7208 4.5
   for (const r of ['v=spf1 -all', 'v=spf1', 'V=SPF1 mx ~all', 'v=spf1\tmx -all']) assert.equal(isSpfRecord(r), true, r);
   for (const r of ['v=spf1-all', 'v=spf10 -all', 'v=spf1.0 -all', ' v=spf1 -all', 'spf2.0/pra -all', null]) assert.equal(isSpfRecord(r), false, String(r));
 });
+
+test('mtaStsRecordId requires a valid id= (RFC 8461 3.1); a record without one is no policy', async () => {
+  const { mtaStsRecordId } = await import('../src/scan/email.js');
+  assert.equal(mtaStsRecordId('v=STSv1; id=20240101T000000'), '20240101T000000');
+  assert.equal(mtaStsRecordId('v=STSv1;id=abc123;'), 'abc123');
+  assert.equal(mtaStsRecordId('v=STSv1 ; id=abc ; ext=1'), 'abc');
+  assert.equal(mtaStsRecordId('v=STSv1;'), null);
+  assert.equal(mtaStsRecordId('v=STSv1'), null);
+  assert.equal(mtaStsRecordId('v=STSv1; id='), null);
+  assert.equal(mtaStsRecordId('v=STSv1; id=2024-01-01'), null); // only letters and digits
+  assert.equal(mtaStsRecordId(`v=STSv1; id=${'a'.repeat(33)}`), null); // at most 32
+  assert.equal(mtaStsRecordId('v=STSv1; xid=abc'), null);
+  assert.equal(mtaStsRecordId(null), null);
+});

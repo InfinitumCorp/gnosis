@@ -139,6 +139,13 @@ export function parseMtaStsPolicy(body) {
   return { mode, mx: kv.mx, maxAge: Number(kv.max_age) || null };
 }
 
+// The id= of an _mta-sts TXT record (RFC 8461 3.1: sts-id = "id=" 1*32(ALPHA / DIGIT), REQUIRED), or null
+// when it is missing or malformed. Senders treat a record without a valid id as no MTA-STS policy at all.
+export function mtaStsRecordId(r) {
+  const m = /;[ \t]*id=([A-Za-z0-9]{1,32})[ \t]*(;|$)/.exec(String(r || ''));
+  return m ? m[1] : null;
+}
+
 // Does an MX host match a policy mx: pattern? "*.example.com" covers exactly one extra leftmost label (RFC 8461 4.1).
 export function mxMatchesPolicy(host, patterns) {
   const h = String(host || '').toLowerCase().replace(/\.$/, '');
@@ -296,11 +303,13 @@ export async function scanEmail(domain) {
   if (sendsMail && mtaSts !== undefined && tlsRpt !== undefined) {
     const T = 'Encrypted mail delivery (MTA-STS)';
     // The TXT record only announces a policy; the policy file says whether senders must use TLS.
-    const pol = stsCount === 1 ? await withTimeout(fetchMtaStsPolicy(domain), 10000, 'MTA-STS policy').catch(() => ({ unknown: 'timed out' })) : null;
+    const pol = stsCount === 1 && mtaStsRecordId(mtaSts) ? await withTimeout(fetchMtaStsPolicy(domain), 10000, 'MTA-STS policy').catch(() => ({ unknown: 'timed out' })) : null;
     out.push(stsCount > 1
       ? finding('mail.mtasts', T, 'warn', 'More than one MTA-STS TXT record: senders ignore MTA-STS entirely, so mail can be downgraded to plaintext.', 'Keep a single v=STSv1 record at _mta-sts.', 1)
       : !mtaSts
       ? finding('mail.mtasts', T, 'warn', 'No MTA-STS policy: mail to you can be downgraded to plaintext in transit.', 'Publish an MTA-STS policy and the _mta-sts TXT record.', 1)
+      : !mtaStsRecordId(mtaSts)
+      ? finding('mail.mtasts', T, 'warn', 'The _mta-sts record has no valid id= field (1 to 32 letters or digits), so senders ignore it and apply no policy: mail can be downgraded to plaintext.', 'Publish _mta-sts as v=STSv1; id=<a new value each time the policy changes>.', 1)
       : pol.policy?.mode === 'enforce' && mx.some((m) => !mxMatchesPolicy(m.exchange, pol.policy.mx))
       ? finding('mail.mtasts', T, 'warn', `MTA-STS enforce mode does not list ${mx.filter((m) => !mxMatchesPolicy(m.exchange, pol.policy.mx)).slice(0, 2).map((m) => m.exchange).join(', ')}, so senders that apply it refuse to deliver mail there.`, 'Add every MX host (or a *.domain pattern) as an mx: line in the policy file.', 1)
       : pol.policy?.mode === 'enforce'
