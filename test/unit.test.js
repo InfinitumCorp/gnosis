@@ -560,6 +560,17 @@ test('scanEmail DMARC: missing/invalid p= is a fail, invalid inherited sp= falls
   }
 });
 
+test('nosniffEnabled: only the first X-Content-Type-Options value counts (Fetch determine nosniff)', async () => {
+  const { nosniffEnabled } = await import('../src/scan/web.js');
+  assert.equal(nosniffEnabled('nosniff'), true);
+  assert.equal(nosniffEnabled(' NoSniff '), true);
+  assert.equal(nosniffEnabled('nosniff, foo'), true);
+  assert.equal(nosniffEnabled('foo, nosniff'), false);
+  assert.equal(nosniffEnabled('nosniff; mode=block'), false);
+  assert.equal(nosniffEnabled(''), false);
+  assert.equal(nosniffEnabled(null), false);
+});
+
 test('referrerPolicyLeaks: last recognised token wins; unsafe-url and no-referrer-when-downgrade leak', async () => {
   const { referrerPolicyLeaks } = await import('../src/scan/web.js');
   assert.equal(referrerPolicyLeaks('strict-origin-when-cross-origin'), null);

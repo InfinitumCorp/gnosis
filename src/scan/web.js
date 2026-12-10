@@ -207,6 +207,12 @@ export function referrerPolicyLeaks(v) {
   return last === 'unsafe-url' || last === 'no-referrer-when-downgrade' ? last : null;
 }
 
+// X-Content-Type-Options turns sniffing off only when its first comma-split value is 'nosniff'
+// (Fetch 'determine nosniff'), so 'foo, nosniff' is ignored by browsers.
+export function nosniffEnabled(v) {
+  return String(v ?? '').split(',')[0].trim().toLowerCase() === 'nosniff';
+}
+
 // Does the CSP still let injected inline scripts run? A policy blocks them when its script-src (else
 // default-src) lacks 'unsafe-inline', or has a nonce/hash or 'strict-dynamic' (which make browsers ignore
 // 'unsafe-inline'). Every policy is enforced, so one blocking policy is enough.
@@ -375,7 +381,7 @@ export async function scanWeb(domain) {
           out.push(finding(`web.h.${name}`, label, 'warn', "The CSP allows 'unsafe-inline' scripts without a nonce or hash, so injected inline scripts still run.", "Replace 'unsafe-inline' in script-src with nonces or hashes.", w));
           continue;
         }
-        if (name === 'x-content-type-options' && v && !/(^|,)\s*nosniff\s*(,|$)/i.test(v)) {
+        if (name === 'x-content-type-options' && v && !nosniffEnabled(v)) {
           out.push(finding(`web.h.${name}`, label, 'warn', `X-Content-Type-Options is "${v.slice(0, 40)}", which browsers ignore; only "nosniff" is recognised.`, fix, w));
           continue;
         }
