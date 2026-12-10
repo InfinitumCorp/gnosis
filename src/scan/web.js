@@ -76,6 +76,17 @@ export async function certInfo(host, port = 443) {
   }
 }
 
+// The certificate as scanWeb reads it: 9 s per attempt, and a timeout or reset is tried once more before
+// it counts. A single dropped SYN or reset on 443 would otherwise grade a working site 'No HTTPS service'
+// (a weight-3 fail) when port 80 answered, since only both ports failing is treated as unreachable.
+export async function certInfoRetry(host, { fetchCert = (h) => withTimeout(certInfo(h), 9000, 'TLS'), tries = 2 } = {}) {
+  for (let i = 1; ; i++) {
+    try { return await fetchCert(host); } catch (e) {
+      if (i >= tries || !NO_ANSWER.includes(tlsReason(e))) throw e;
+    }
+  }
+}
+
 function certInfoOnce(host, port, extra) {
   return new Promise((resolve, reject) => {
     const sock = tls.connect({ host, port, servername: host, timeout: 8000, rejectUnauthorized: false, lookup: publicLookup, ...extra }, () => {
@@ -417,7 +428,7 @@ export async function scanWeb(domain) {
 
   // TLS certificate
   let cert = null;
-  try { cert = await withTimeout(certInfo(host), 9000, 'TLS'); } catch (e) { facts.tlsError = e.message; facts.tlsReason = tlsReason(e); }
+  try { cert = await certInfoRetry(host); } catch (e) { facts.tlsError = e.message; facts.tlsReason = tlsReason(e); }
   if (!cert) {
     // Say why (refused, timed out, handshake error): a timeout can be transient, a refusal is not.
     if (NO_ANSWER.includes(facts.tlsReason)) await upgradeP; // need to know whether port 80 answered

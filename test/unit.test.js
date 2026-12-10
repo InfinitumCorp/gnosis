@@ -856,6 +856,29 @@ test('narrative: a query GDELT answers with error text is not reported as a time
   }
 });
 
+test('certInfoRetry: a transient timeout or reset on 443 is tried once more; a refusal or TLS error is not', async () => {
+  const { certInfoRetry } = await import('../src/scan/web.js');
+  const cert = { authorized: true, protocol: 'TLSv1.3' };
+  const flaky = (errs) => { let n = 0; const f = async () => { const e = errs[n++]; if (e) throw e; return cert; }; f.calls = () => n; return f; };
+  // One timeout, then the handshake works: the site has HTTPS (before: graded 'No HTTPS service', weight 3).
+  let f = flaky([new Error('TLS timed out')]);
+  assert.deepEqual(await certInfoRetry('example.com', { fetchCert: f }), cert);
+  assert.equal(f.calls(), 2);
+  f = flaky([Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })]);
+  assert.deepEqual(await certInfoRetry('example.com', { fetchCert: f }), cert);
+  // Two timeouts in a row are a real answer: the error is passed on for noHttpsFinding.
+  f = flaky([new Error('TLS timed out'), new Error('TLS timed out')]);
+  await assert.rejects(certInfoRetry('example.com', { fetchCert: f }), /timed out/);
+  assert.equal(f.calls(), 2);
+  // A refusal (nothing listens) or a handshake failure is definite: no second try.
+  f = flaky([Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })]);
+  await assert.rejects(certInfoRetry('example.com', { fetchCert: f }), /ECONNREFUSED/);
+  assert.equal(f.calls(), 1);
+  f = flaky([Object.assign(new Error('ssl handshake failure'), { code: 'EPROTO' })]);
+  await assert.rejects(certInfoRetry('example.com', { fetchCert: f }));
+  assert.equal(f.calls(), 1);
+});
+
 test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 443-only timeout is a fail', async () => {
   const { noHttpsFinding } = await import('../src/scan/web.js');
   const both = noHttpsFinding('timed out', 'timed out');
