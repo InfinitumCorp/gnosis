@@ -539,7 +539,7 @@ test("cspAllowsInlineScripts: 'unsafe-inline' without nonce/hash/strict-dynamic 
 
 test('scanEmail TLS-RPT: a record without rua= is not "enabled" (mocked DoH)', async () => {
   const { scanEmail } = await import('../src/scan/email.js');
-  const txt = { '_smtp._tls.norua.test': ['v=TLSRPTv1;'], '_smtp._tls.rua.test': ['v=TLSRPTv1; rua=mailto:tls@rua.test'] };
+  const txt = { '_smtp._tls.norua.test': ['v=TLSRPTv1;'], '_smtp._tls.rua.test': ['v=TLSRPTv1; rua=mailto:tls@rua.test'], '_smtp._tls.two.test': ['v=TLSRPTv1; rua=mailto:a@two.test', 'v=TLSRPTv1; rua=mailto:b@two.test'] };
   const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
   process.env.GNOSIS_OFFLINE = '0';
   globalThis.fetch = async (url) => {
@@ -553,6 +553,8 @@ test('scanEmail TLS-RPT: a record without rua= is not "enabled" (mocked DoH)', a
     assert.equal((await rpt('norua.test')).status, 'info');
     assert.match((await rpt('norua.test')).detail, /no valid rua=/);
     assert.equal((await rpt('rua.test')).status, 'pass');
+    assert.equal((await rpt('two.test')).status, 'info');
+    assert.match((await rpt('two.test')).detail, /More than one TLS-RPT record/);
   } finally {
     globalThis.fetch = realFetch;
     if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;

@@ -192,6 +192,8 @@ export async function scanEmail(domain) {
   // RFC 8461 3.1: more than one STSv1 record means senders assume no MTA-STS policy at all.
   const stsCount = stsTxt ? stsTxt.filter((r) => /^v=STSv1\b/i.test(r)).length : 0;
   const tlsRpt = rptTxt ? rptTxt.find((r) => /^v=TLSRPTv1\b/i.test(r)) || null : undefined;
+  // RFC 8460 3: unless exactly one v=TLSRPTv1 record remains, senders assume no TLS-RPT at all.
+  const rptCount = rptTxt ? rptTxt.filter((r) => /^v=TLSRPTv1\b/i.test(r)).length : 0;
 
   if (!spfRecords) {
     out.push(unknown('mail.spf', 'Sender policy (SPF)'));
@@ -269,7 +271,9 @@ export async function scanEmail(domain) {
       ? finding('mail.mtasts', T, 'warn', `The _mta-sts record is published but ${pol.problem}, so senders apply no policy.`, `Serve a valid policy at https://mta-sts.${domain}/.well-known/mta-sts.txt (HTTP 200, valid certificate, no redirect).`, 1)
       : finding('mail.mtasts', T, 'info', `The _mta-sts record is published, but its policy file could not be read from here right now (${pol.unknown}).`, null, 0));
     // RFC 8460 3: rua= (mailto: or https:) is required; without it no report can be sent.
-    out.push(tlsRpt && !/(^|;)\s*rua\s*=\s*(mailto|https):/i.test(tlsRpt)
+    out.push(rptCount > 1
+      ? finding('mail.tlsrpt', 'Mail TLS reporting', 'info', 'More than one TLS-RPT record: senders ignore all of them, so no reports are sent.', 'Keep a single v=TLSRPTv1 record at _smtp._tls.', 0)
+      : tlsRpt && !/(^|;)\s*rua\s*=\s*(mailto|https):/i.test(tlsRpt)
       ? finding('mail.tlsrpt', 'Mail TLS reporting', 'info', 'A TLS-RPT record is published but has no valid rua= address, so no reports are sent.', 'Add rua=mailto:... to the _smtp._tls record.', 0)
       : tlsRpt
       ? finding('mail.tlsrpt', 'Mail TLS reporting', 'pass', 'TLS-RPT reports are enabled.', null, 0)
