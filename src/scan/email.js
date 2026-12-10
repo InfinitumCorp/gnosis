@@ -21,8 +21,22 @@ export function dmarcPct(v) {
   return v !== undefined && v !== '' && Number.isInteger(n) && n >= 0 && n <= 100 ? n : 100;
 }
 
+// A pass-qualified ip4/ip6 range wider than any single network holds (shorter than /8 for IPv4, /12 for
+// IPv6, e.g. ip4:0.0.0.0/0 or the ip4:0.0.0.0/1 + ip4:128.0.0.0/1 pair) lets nearly any server pass SPF,
+// whatever the final all says. Returns the first such term before the all mechanism, or null.
+export function spfWideRange(spf) {
+  if (!spf) return null;
+  for (const t of spf.trim().split(/\s+/)) {
+    if (/^[+\-~?]?all$/i.test(t)) break;
+    const m = t.match(/^\+?(ip4|ip6):[^/]+\/(\d+)$/i);
+    if (m && Number(m[2]) < (m[1].toLowerCase() === 'ip4' ? 8 : 12)) return t;
+  }
+  return null;
+}
+
 export function spfVerdict(spf) {
   if (!spf) return 'missing';
+  if (spfWideRange(spf)) return 'wide';
   const all = spf.trim().split(/\s+/).find((t) => /^[+\-~?]?all$/i.test(t));
   if (!all) return 'neutral';
   const q = '+-~?'.includes(all[0]) ? all[0] : '+';
@@ -42,6 +56,9 @@ export function spfRedirect(spf) {
 // or null when a redirect target could not be looked up.
 export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
   let rec = spf, via = null;
+  // Mechanisms before a redirect are evaluated first, so a wide range there authorizes everyone too.
+  const wide = spfWideRange(spf);
+  if (wide) return { verdict: 'wide', via, wide };
   for (let i = 0; i < hops; i++) {
     const target = spfRedirect(rec);
     if (!target) break;
@@ -53,7 +70,8 @@ export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
     if (next.length !== 1) return { verdict: 'broken', via };
     rec = next[0];
   }
-  return { verdict: spfVerdict(rec), via };
+  const w = spfWideRange(rec);
+  return w ? { verdict: 'wide', via, wide: w } : { verdict: spfVerdict(rec), via };
 }
 
 // DNS-querying terms in an SPF evaluation (RFC 7208 4.6.4): include, a, mx, ptr, exists and redirect,
@@ -221,6 +239,7 @@ export async function scanEmail(domain) {
       badinclude: ['fail', `SPF includes ${broken[0]}, which does not publish exactly one SPF record, so receivers stop with a permanent error before the final all rule, and forged mail is not rejected by SPF.`, `Remove or correct include:${broken[0]}.`, 2],
       toomany: ['fail', `SPF needs more than 10 DNS lookups through its includes, so receivers treat it as a permanent error and it protects nothing.`, 'Remove unused include: entries or flatten the record to 10 lookups or fewer.', 2],
       open: ['fail', `SPF ends in +all${via}, which authorizes every server on the internet.`, 'Replace +all with -all.', 2],
+      wide: ['fail', `SPF authorizes ${r?.wide}${via}, an address range so wide that almost any server on the internet passes SPF.`, `Replace ${r?.wide} with the exact addresses of your mail senders.`, 2],
       neutral: ['warn', `SPF exists but does not tell receivers to reject other senders${via}.`, 'End the record with -all or ~all.', 2],
       soft: ['pass', `SPF soft-fails unknown senders (~all)${via}.`, null, 2],
       strict: ['pass', `SPF rejects unknown senders (-all)${via}.`, null, 2],

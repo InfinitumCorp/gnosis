@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeDomain, isPublicAddress } from '../src/scan/util.js';
-import { spfVerdict, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, spfLookupCount } from '../src/scan/email.js';
+import { spfVerdict, spfWideRange, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, spfLookupCount } from '../src/scan/email.js';
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
@@ -40,6 +40,21 @@ test('spfVerdict reads the all mechanism', () => {
   assert.equal(spfVerdict('v=spf1 +all'), 'open');
   assert.equal(spfVerdict('v=spf1 all'), 'open');
   assert.equal(spfVerdict('v=spf1 include:x.com'), 'neutral');
+});
+
+test('an SPF range covering much of the internet is not a pass, whatever the all says', async () => {
+  assert.equal(spfVerdict('v=spf1 ip4:0.0.0.0/0 -all'), 'wide');
+  assert.equal(spfVerdict('v=spf1 +ip4:0.0.0.0/1 ip4:128.0.0.0/1 -all'), 'wide');
+  assert.equal(spfVerdict('v=spf1 ip6:::/0 ~all'), 'wide');
+  assert.equal(spfWideRange('v=spf1 mx ip4:0.0.0.0/1 -all'), 'ip4:0.0.0.0/1');
+  // Real allocations, non-pass qualifiers and terms after all are left alone.
+  for (const r of ['v=spf1 ip4:17.0.0.0/8 -all', 'v=spf1 ip4:192.0.2.1 -all', 'v=spf1 ip6:2001:db8::/32 -all', 'v=spf1 -ip4:0.0.0.0/0 -all', 'v=spf1 -all ip4:0.0.0.0/0']) {
+    assert.equal(spfWideRange(r), null, r);
+    assert.equal(spfVerdict(r), 'strict', r);
+  }
+  // Before a redirect, or in its target.
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 ip4:0.0.0.0/0 redirect=x.test', async () => ['v=spf1 -all']), { verdict: 'wide', via: null, wide: 'ip4:0.0.0.0/0' });
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=x.test', async () => ['v=spf1 ip4:0.0.0.0/2 -all']), { verdict: 'wide', via: 'x.test', wide: 'ip4:0.0.0.0/2' });
 });
 
 test('a lone null MX is not treated as receiving mail', () => {
