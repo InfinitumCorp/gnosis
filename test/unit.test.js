@@ -390,6 +390,18 @@ test('scanDns: a failed A lookup beside an empty AAAA is unknown, not "no addres
   assert.match(r.detail, /only www\.acme\.com/);
 });
 
+test('scanDns: no NS answer anywhere up the tree is unchecked (filtered resolver), not "Only 0 name server found"', async () => {
+  const { scanDns } = await import('../src/scan/dns.js');
+  const lookup = async (n, t) => ({ answers: t === 'A' ? ['93.184.215.14'] : [], secure: null });
+  const ns = (await scanDns('example.com', lookup)).findings.find((f) => f.id === 'dns.ns');
+  assert.equal(ns.status, 'info');
+  assert.equal(ns.weight, 0);
+  assert.doesNotMatch(ns.detail, /Only 0/);
+  const one = (await scanDns('example.com', async (n, t) => ({ answers: t === 'NS' ? ['a.ns'] : t === 'A' ? ['1.2.3.4'] : [], secure: null }))).findings.find((f) => f.id === 'dns.ns');
+  assert.equal(one.status, 'warn');
+  assert.match(one.detail, /Only 1 name server/);
+});
+
 test('narrative: a failed volume call is not reported as "no news coverage"', async () => {
   const { scanNarrative } = await import('../src/scan/narrative.js');
   const orig = globalThis.fetch;

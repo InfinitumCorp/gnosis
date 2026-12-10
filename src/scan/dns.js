@@ -67,6 +67,10 @@ export async function scanDns(domain, lookup = tryDns) {
     aaaa.answers.length ? 'The apex domain publishes IPv6 addresses.' : 'No IPv6 address published. Not a risk, but modern networks prefer it.', null, 0));
 
   if (!ns) out.push(unknown('dns.ns', 'Redundant name servers'));
+  // Every registered zone has NS records, so an empty answer all the way up to the TLD means the resolver
+  // asked from here dropped or filtered NS queries (seen with captive and ISP resolvers when DNS-over-HTTPS
+  // is blocked), not that the domain runs on zero name servers: reported as unchecked, never as a warn.
+  else if (!ns.answers.length) out.push(finding('dns.ns', 'Redundant name servers', 'info', 'No name servers were returned for this domain or its parent zones, which real DNS always has, so this could not be checked from here right now.', null, 0));
   else out.push(ns.answers.length >= 2
     ? finding('dns.ns', 'Redundant name servers', 'pass', `${ns.answers.length} name servers${ns.at && ns.at !== domain ? ` (zone ${ns.at})` : ''}: ${[...ns.answers].sort().slice(0, 4).join(', ')}${ns.answers.length > 4 ? ', …' : '.'}`, null, 1)
     : finding('dns.ns', 'Redundant name servers', 'warn', `Only ${ns.answers.length} name server found.`, 'Use at least two name servers on separate networks.', 1));
