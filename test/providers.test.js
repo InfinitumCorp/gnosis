@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadProviders, validateEntry } from '../src/ai/providers.js';
-import { activeProviders, aiChat, resetRouterState } from '../src/ai/router.js';
+import { activeProviders, aiChat, resetRouterState, coolMs } from '../src/ai/router.js';
 import { toAnthropic, fromAnthropic } from '../src/ai/adapters.js';
 import { resetGoogleState } from '../src/ai/google.js';
 
@@ -112,4 +112,14 @@ test('cool-down: zero-quota 429 skips that model for 24 h', async () => {
   await quiet(() => assert.rejects(aiChat([], { env: mk(MISTRAL), fetchImpl: f })));
   await assert.rejects(aiChat([], { env: mk(MISTRAL), fetchImpl: f }), /no usable models/);
   assert.equal(n, 1);
+});
+
+test('cool-down: Retry-After is honoured but bounded to 24 h; junk falls back to the default', () => {
+  assert.equal(coolMs(429, '', '30'), 30000);
+  assert.equal(coolMs(429, '', '999999999'), 24 * 3600 * 1000);
+  assert.equal(coolMs(429, '', '-5'), 60000);
+  assert.equal(coolMs(429, '', 'Wed, 21 Oct 2026 07:28:00 GMT'), 60000);
+  assert.equal(coolMs(404, '', null), 300000);
+  assert.equal(coolMs(503, '', '9999'), 60000);
+  assert.equal(coolMs(429, 'insufficient_quota', '5'), 24 * 3600 * 1000);
 });
