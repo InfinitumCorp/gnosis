@@ -181,7 +181,13 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
 
 // A Server / X-Powered-By value that names a software version (nginx/1.18.0, Microsoft-IIS/10.0, PHP/8.1),
 // as opposed to opaque edge identifiers such as "ECS (dcb/7F84)".
-export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || ''));
+// An IPv4 address in the header (nic.ru sends "Server: 31.177.76.4") names a host, not a software version.
+export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || '').replace(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/g, ''));
+
+// Statuses a bot wall, WAF or geo-block answers with instead of the site: 406 (ModSecurity's default
+// block), 418, 423 (nic.ru's JavaScript challenge page), 429 (rate limit), 451 (blocked for legal reasons)
+// and 5xx. Headers or a missing file on such a page describe the block, not the site.
+export const refusedScan = (s) => s === 406 || s === 418 || s === 423 || s === 429 || s === 451 || s >= 500;
 
 // HSTS max-age in seconds (RFC 6797 6.1.1: the value may be quoted, the directive name is case-insensitive).
 // Only the first header counts (8.1; several arrive comma-joined), so 'includeSubDomains, max-age=31536000'
@@ -425,7 +431,7 @@ export async function scanWeb(domain) {
     try {
       const r = await httpUpgrade(host);
       // A rate-limit or error answer says nothing about whether HTTP would have redirected.
-      out.push(!r.upgraded && (r.status === 429 || r.status >= 500)
+      out.push(!r.upgraded && refusedScan(r.status)
         ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', `Plain HTTP answered ${r.status}, so the redirect could not be checked right now.`, null, 0)
         : r.upgraded
         ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', `Plain HTTP redirects (${r.status}) to HTTPS.`, null, 1)
@@ -460,7 +466,7 @@ export async function scanWeb(domain) {
       const r = await get(`https://${host}/`, { redirect: 'follow' });
       r.body?.cancel().catch(() => {}); // only the headers are needed
       // A bot-protection, rate-limit or error page is not the site: its missing headers would be false fails.
-      if (r.status === 403 || r.status === 429 || r.status >= 500) throw new Error(`HTTP ${r.status}`);
+      if (r.status === 403 || refusedScan(r.status)) throw new Error(`HTTP ${r.status}`);
       const h = r.headers;
       facts.status = r.status;
       // Redirected to another site (a parent brand, a hosting page): the headers judged below are that site's.
@@ -526,8 +532,8 @@ export async function scanWeb(domain) {
   const securityTxtP = !cert ? [] : (async (out) => {
     try {
       const r = await get(`https://${host}/.well-known/security.txt`, { redirect: 'follow' });
-      // Blocked or failing (WAF 401/403, 429, 5xx) says nothing about whether the file exists.
-      if (r.status === 401 || r.status === 403 || r.status === 429 || r.status >= 500) {
+      // Blocked or failing (WAF 401/403, a refusedScan status) says nothing about whether the file exists.
+      if (r.status === 401 || r.status === 403 || refusedScan(r.status)) {
         r.body?.cancel().catch(() => {});
         throw new Error(`HTTP ${r.status}`);
       }

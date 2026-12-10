@@ -220,6 +220,17 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.equal(revealsVersion('ECS (dcb/7F84)'), false);
   assert.equal(revealsVersion('cloudflare'), false);
   assert.equal(revealsVersion(null), false);
+  // An IPv4 address is a host, not a version (nic.ru: "Server: 31.177.76.4"); a version next to one still counts.
+  assert.equal(revealsVersion('31.177.76.4'), false);
+  assert.equal(revealsVersion('edge 10.0.0.1'), false);
+  assert.equal(revealsVersion('nginx/1.18.0 (10.0.0.1)'), true);
+  assert.equal(revealsVersion('Apache/2.4'), true);
+});
+
+test('refusedScan: bot-wall, WAF, geo-block and error statuses are not the site', async () => {
+  const { refusedScan } = await import('../src/scan/web.js');
+  for (const s of [406, 418, 423, 429, 451, 500, 503]) assert.equal(refusedScan(s), true, String(s));
+  for (const s of [200, 301, 401, 403, 404, 410]) assert.equal(refusedScan(s), false, String(s));
 });
 
 test('certFacts never throws on hostile certificate fields', async () => {
