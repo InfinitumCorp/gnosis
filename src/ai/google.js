@@ -131,7 +131,7 @@ export async function googleChat(messages, { tier = 'smart', env = process.env, 
         }
         // Retry-After in seconds; bounded so a bogus value cannot bench a model for weeks.
         const ra = Math.min(Math.max(Number(r.headers?.get?.('retry-after')) || 0, 0), COOL_ZERO_QUOTA / 1000);
-        const failover = [429, 403, 404].includes(r.status) || r.status >= 500 || /RESOURCE_EXHAUSTED/.test(body);
+        const failover = [429, 403, 404, 408].includes(r.status) || r.status >= 500 || /RESOURCE_EXHAUSTED/.test(body);
         if (!failover) throw Object.assign(new Error(`HTTP ${r.status}`), { code: 'FATAL' });
         const zeroQuota = r.status === 429 && /limit:\s*0\b|check your plan and billing/i.test(body);
         cool(model, zeroQuota ? COOL_ZERO_QUOTA : r.status >= 500 ? COOL_BUSY : ra ? ra * 1000 : r.status === 429 ? 60000 : 300000);
