@@ -13,6 +13,8 @@ export function sealKeys() {
   if (raw) {
     const pem = raw.includes('BEGIN') ? raw : Buffer.from(raw, 'base64').toString('utf8');
     const privateKey = createPrivateKey(pem);
+    // Seals are documented and verified as Ed25519; an RSA or EC key would sign something else entirely.
+    if (privateKey.asymmetricKeyType !== 'ed25519') throw new Error(`GNOSIS_SEAL_KEY must be an Ed25519 private key (got ${privateKey.asymmetricKeyType || 'unknown'})`);
     keys = { privateKey, publicKey: createPublicKey(privateKey), dev: false };
   } else {
     const kp = generateKeyPairSync('ed25519');

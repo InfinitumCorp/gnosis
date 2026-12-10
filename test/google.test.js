@@ -37,6 +37,19 @@ test('fails over on 429 to next model', async () => {
   assert.notEqual(used[0], used[1]);
 });
 
+test('a 408 (request timeout) fails over to the next model, like the router', async () => {
+  resetGoogleState();
+  const used = [];
+  const f = async (url, o) => {
+    if (url.includes('/models')) return res(200, LIST);
+    used.push(JSON.parse(o.body).model);
+    return used.length === 1 ? res(408, 'timeout') : ok('hi');
+  };
+  const r = await googleChat([{ role: 'user', content: 'x' }], { env, fetchImpl: f });
+  assert.equal(r.text, 'hi');
+  assert.equal(used.length, 2);
+});
+
 test('a huge Retry-After benches a model for at most a day', async () => {
   resetGoogleState();
   const used = [];

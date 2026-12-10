@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runScan } from './src/scan/index.js';
-import { normalizeDomain } from './src/scan/util.js';
+import net from 'node:net';
+import { normalizeDomain, ipv6Groups, embeddedV4 } from './src/scan/util.js';
 import { issueSeal, verifySeal, encodeSeal, decodeSeal, sealKeys } from './src/seal.js';
 import { badgeSvg } from './src/badge.js';
 import { currentEdition, inScope, publicConfig } from './src/edition.js';
@@ -17,13 +18,20 @@ const AUDIT_FILE = process.env.GNOSIS_AUDIT_FILE || 'gnosis-audit.jsonl';
 
 const ROOT = fileURLToPath(new URL('./public/', import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
+// Seal links are built as <origin>/verify.html: a configured origin with a trailing slash would give
+// https://host//verify.html, so trailing slashes (and any query or fragment) are dropped; a path prefix
+// is kept for proxied deployments. Unparseable or non-http(s) values fall back to localhost.
+export function publicOrigin(v, port = 8787) {
+  try { const u = new URL(String(v || '')); if (u.protocol === 'https:' || u.protocol === 'http:') return u.origin + u.pathname.replace(/\/+$/, ''); } catch { /* fall back */ }
+  return `http://localhost:${port}`;
+}
 const CONFIG = {
   // Cumulus://ID issuer. Russia deployments set GNOSIS_CID_ISSUER=https://ru-id.cumuluscloud.app (reachable without a VPN).
   cidIssuer: process.env.GNOSIS_CID_ISSUER || 'https://id.cumuluscloud.app',
   cidClient: process.env.GNOSIS_CID_CLIENT || 'gnosis',
   // Public Amplitude API key only (never the Secret key). Empty = analytics idle.
   amplitudeKey: process.env.GNOSIS_AMPLITUDE_KEY || '',
-  publicOrigin: process.env.GNOSIS_PUBLIC_ORIGIN || `http://localhost:${PORT}`,
+  publicOrigin: publicOrigin(process.env.GNOSIS_PUBLIC_ORIGIN, PORT),
 };
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json' };
@@ -80,11 +88,27 @@ export function allow(ip, limit = scanLimit(), now = Date.now()) {
   list.push(now); hits.set(ip, list); return true;
 }
 
+// The rate-limit bucket for a client address. One IPv6 subscriber or cloud VM is handed a whole /64, so
+// counting single IPv6 addresses would let one client rotate through endless free scans: IPv6 is counted
+// per /64, and an IPv4-mapped address (::ffff:1.2.3.4, as a dual-stack socket reports it) as its IPv4.
+export function rateKey(ip) {
+  const s = String(ip || '');
+  if (!net.isIPv6(s)) return s;
+  const g = ipv6Groups(s);
+  if (!g) return s;
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return embeddedV4(g, 6);
+  return `${g.slice(0, 4).map((x) => x.toString(16)).join(':')}::/64`;
+}
+
 // Give back the newest slot (a scan refused as bad input, e.g. a domain with no DNS records, is not a scan).
 export function refund(ip) {
   const list = hits.get(ip);
   if (list?.length) list.pop();
 }
+
+// A seal vouches for a grade. A scan where no check completed has no overall score (grade '–'):
+// a signed, embeddable badge saying so would look like an endorsement, so none is issued.
+export const sealable = (scan) => Number.isFinite(scan?.overall?.score);
 
 function send(res, status, body, headers = {}) {
   const isBuf = Buffer.isBuffer(body);
@@ -171,7 +195,7 @@ export async function handle(req, res) {
         if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.cached', domain, sub: who?.sub || null, ip: clientIp(req) });
         return send(res, 200, { ...hit.scan, cached: true });
       }
-      const ip = clientIp(req);
+      const ip = rateKey(clientIp(req));
       if (!allow(ip)) return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' });
       // Identical scans already running are shared rather than started again (each one queues GDELT calls).
       let job = inflight.get(key);
@@ -196,6 +220,7 @@ export async function handle(req, res) {
       const name = nameParam(url);
       const hit = domain && cache.get(`${domain}|${name}`);
       if (!hit || Date.now() - hit.at >= CACHE_MS) return send(res, 404, { error: 'Run a scan first; seals are issued only for a scan from the last 10 minutes.' });
+      if (!sealable(hit.scan)) return send(res, 409, { error: 'This scan could not grade anything (no check completed), so there is nothing to seal. Scan again later.' });
       const seal = issueSeal(hit.scan);
       const token = encodeSeal(seal);
       return send(res, 200, { seal, token, verifyUrl: `${CONFIG.publicOrigin}/verify.html#${token}`, badgeUrl: `${CONFIG.publicOrigin}/badge/${token}.svg` });

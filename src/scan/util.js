@@ -30,7 +30,7 @@ export function normalizeDomain(input) {
   return s;
 }
 
-function ipv6Groups(ip) {
+export function ipv6Groups(ip) {
   let s = String(ip).toLowerCase().replace(/%.*$/, '');
   const dotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
   if (dotted) {
@@ -48,7 +48,7 @@ function ipv6Groups(ip) {
   if (raw.length !== 8 || raw.some((h) => !/^[0-9a-f]{1,4}$/.test(h))) return null;
   return raw.map((h) => parseInt(h, 16));
 }
-const embeddedV4 = (g, i) => `${g[i] >> 8}.${g[i] & 255}.${g[i + 1] >> 8}.${g[i + 1] & 255}`;
+export const embeddedV4 = (g, i) => `${g[i] >> 8}.${g[i] & 255}.${g[i + 1] >> 8}.${g[i + 1] & 255}`;
 
 // Private, loopback, link-local, CGNAT, multicast and reserved ranges are never fetched (SSRF guard).
 // IPv4-mapped, NAT64 and 6to4 are judged by the IPv4 address they carry, in dotted or hex form.
@@ -74,11 +74,26 @@ export function isPublicAddress(ip) {
     if (!g) return false;
     const zeros = (n) => g.slice(0, n).every((x) => x === 0);
     if (zeros(5) && g[5] === 0xffff) return isPublicAddress(embeddedV4(g, 6));
+    // IPv4-translated ::ffff:0:a.b.c.d (SIIT, RFC 2765/6052) reaches the IPv4 address it carries.
+    if (zeros(4) && g[4] === 0xffff && g[5] === 0) return isPublicAddress(embeddedV4(g, 6));
     if (zeros(6)) return false;
     if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return isPublicAddress(embeddedV4(g, 6));
     if (g[0] === 0x64 && g[1] === 0xff9b) return false;
     if (g[0] === 0x2002) return isPublicAddress(embeddedV4(g, 1));
     if (g[0] === 0x2001 && (g[1] === 0 || g[1] === 0xdb8)) return false;
+    // Not globally reachable (IANA IPv6 special-purpose registry): discard-only and dummy 100::/63
+    // (RFC 6666, 9780), benchmarking 2001:2::/48, documentation 3fff::/20 (RFC 9637), SRv6 SIDs 5f00::/16.
+    if (g[0] === 0x100 && g[1] === 0 && g[2] === 0 && g[3] <= 1) return false;
+    if (g[0] === 0x2001 && g[1] === 2 && g[2] === 0) return false;
+    // The rest of IETF protocol assignments 2001::/23 is not globally reachable either (e.g. deprecated
+    // ORCHID 2001:10::/28), except the registry's listed exceptions: anycast 2001:1::1-3/128, AMT
+    // 2001:3::/32, AS112 2001:4:112::/48, LISP EIDs 2001:5::/32, ORCHIDv2 2001:20::/28, DRIP 2001:30::/28.
+    if (g[0] === 0x2001 && g[1] < 0x200) {
+      const anycast = g[1] === 1 && g.slice(2, 7).every((x) => x === 0) && g[7] >= 1 && g[7] <= 3;
+      if (!(anycast || g[1] === 3 || (g[1] === 4 && g[2] === 0x112) || g[1] === 5 || (g[1] >= 0x20 && g[1] <= 0x3f))) return false;
+    }
+    if (g[0] === 0x3fff && g[1] <= 0x0fff) return false;
+    if (g[0] === 0x5f00) return false;
     if ((g[0] & 0xfe00) === 0xfc00) return false;
     if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) return false;
     if ((g[0] & 0xff00) === 0xff00) return false;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeDomain, isPublicAddress } from '../src/scan/util.js';
-import { spfVerdict, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, spfLookupCount } from '../src/scan/email.js';
+import { spfVerdict, spfWideRange, spfDuplicateModifier, isSpfRecord, spfRedirect, resolveSpfVerdict, parseDmarc, mxStatus, findDmarc, isDmarcRecord, spfLookupCount } from '../src/scan/email.js';
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
@@ -26,10 +26,10 @@ test('normalizeDomain rejects IPs, internal names and junk', () => {
 });
 
 test('isPublicAddress blocks private, loopback, link-local and CGNAT ranges', () => {
-  for (const ip of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '172.16.0.1', '172.31.255.255', '192.168.1.1', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', 'fe80::1', 'fd00::1', '::ffff:10.0.0.1', '::ffff:7f00:1', '64:ff9b::a00:1', '64:ff9b::10.0.0.1', '2002:a00:1::', '192.0.0.8', '192.0.2.1', '198.51.100.7', '203.0.113.9', '192.88.99.1', '198.18.0.1']) {
+  for (const ip of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '172.16.0.1', '172.31.255.255', '192.168.1.1', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', 'fe80::1', 'fd00::1', '::ffff:10.0.0.1', '::ffff:7f00:1', '64:ff9b::a00:1', '64:ff9b::10.0.0.1', '2002:a00:1::', '192.0.0.8', '192.0.2.1', '198.51.100.7', '203.0.113.9', '192.88.99.1', '198.18.0.1', '::ffff:0:7f00:1', '::ffff:0:10.0.0.1', '100::1', '100::1:0:0:1', '2001:2::1', '3fff::1', '3fff:fff:ffff::1', '5f00::1', '2001:10::1', '2001:1::4', '2001:4::1', '2001:6::1', '2001:1ff::1']) {
     assert.equal(isPublicAddress(ip), false, ip);
   }
-  for (const ip of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '192.0.78.9', '192.0.32.10', '::ffff:192.0.78.9','2606:4700:4700::1111', '::ffff:8.8.8.8', '64:ff9b::808:808']) assert.equal(isPublicAddress(ip), true, ip);
+  for (const ip of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '192.0.78.9', '192.0.32.10', '::ffff:192.0.78.9','2606:4700:4700::1111', '::ffff:8.8.8.8', '64:ff9b::808:808', '::ffff:0:808:808', '100:0:0:2::1', '2001:3::1', '3fff:1000::1', '3ffe::1', '2001:1::1', '2001:1::3', '2001:4:112::1', '2001:5::1', '2001:20::1', '2001:3f::1', '2001:200::1']) assert.equal(isPublicAddress(ip), true, ip);
 });
 
 test('spfVerdict reads the all mechanism', () => {
@@ -42,6 +42,26 @@ test('spfVerdict reads the all mechanism', () => {
   assert.equal(spfVerdict('v=spf1 include:x.com'), 'neutral');
 });
 
+test('an SPF range covering much of the internet is not a pass, whatever the all says', async () => {
+  assert.equal(spfVerdict('v=spf1 ip4:0.0.0.0/0 -all'), 'wide');
+  assert.equal(spfVerdict('v=spf1 +ip4:0.0.0.0/1 ip4:128.0.0.0/1 -all'), 'wide');
+  assert.equal(spfVerdict('v=spf1 ip6:::/0 ~all'), 'wide');
+  assert.equal(spfWideRange('v=spf1 mx ip4:0.0.0.0/1 -all'), 'ip4:0.0.0.0/1');
+  // a / mx with a prefix length match whole ranges around the domain's own addresses (RFC 7208 5.3-5.4).
+  assert.equal(spfWideRange('v=spf1 a/0 -all'), 'a/0');
+  assert.equal(spfWideRange('v=spf1 mx:mail.example.org/24//0 -all'), 'mx:mail.example.org/24//0');
+  assert.equal(spfWideRange('v=spf1 +A:x.example.org/4 -all'), '+A:x.example.org/4');
+  for (const r of ['v=spf1 a mx -all', 'v=spf1 a/24 mx//64 -all', 'v=spf1 mx:mail.example.org/16 -all', 'v=spf1 ~a/0 -all', 'v=spf1 -all a/0']) assert.equal(spfWideRange(r), null, r);
+  // Real allocations, non-pass qualifiers and terms after all are left alone.
+  for (const r of ['v=spf1 ip4:17.0.0.0/8 -all', 'v=spf1 ip4:192.0.2.1 -all', 'v=spf1 ip6:2001:db8::/32 -all', 'v=spf1 -ip4:0.0.0.0/0 -all', 'v=spf1 -all ip4:0.0.0.0/0']) {
+    assert.equal(spfWideRange(r), null, r);
+    assert.equal(spfVerdict(r), 'strict', r);
+  }
+  // Before a redirect, or in its target.
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 ip4:0.0.0.0/0 redirect=x.test', async () => ['v=spf1 -all']), { verdict: 'wide', via: null, wide: 'ip4:0.0.0.0/0' });
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=x.test', async () => ['v=spf1 ip4:0.0.0.0/2 -all']), { verdict: 'wide', via: 'x.test', wide: 'ip4:0.0.0.0/2' });
+});
+
 test('a lone null MX is not treated as receiving mail', () => {
   assert.deepEqual(mxStatus([]), { sendsMail: false, nullMx: false, mx: [] });
   assert.deepEqual(mxStatus([{ priority: 0, exchange: '' }]), { sendsMail: false, nullMx: true, mx: [] });
@@ -51,6 +71,15 @@ test('a lone null MX is not treated as receiving mail', () => {
 
 test('parseDmarc reads tags', () => {
   assert.deepEqual(parseDmarc('v=DMARC1; p=reject; rua=mailto:d@x.com; pct=50'), { v: 'DMARC1', p: 'reject', rua: 'mailto:d@x.com', pct: '50' });
+});
+
+test('dmarcDuplicateTag: a repeated tag name voids the DMARC tag-list (RFC 6376 3.2 via RFC 7489 6.4)', async () => {
+  const { dmarcDuplicateTag } = await import('../src/scan/email.js');
+  assert.equal(dmarcDuplicateTag('v=DMARC1; p=reject; rua=mailto:d@x.com; pct=50;'), null);
+  assert.equal(dmarcDuplicateTag('v=DMARC1; p=none; p=reject'), 'p');
+  assert.equal(dmarcDuplicateTag('v=DMARC1; p=reject; RUA=mailto:a@x.com; rua=mailto:b@x.com'), 'rua');
+  assert.equal(dmarcDuplicateTag('v=DMARC1;; p=reject; ;'), null);
+  assert.equal(dmarcDuplicateTag(''), null);
 });
 
 test('summarizeCt dedupes names, flags risky hosts and live certs', () => {
@@ -154,6 +183,18 @@ test('CAA climbs to the parent domain and iodef alone does not restrict issuance
   assert.deepEqual(caaPolicy([{ tag: 'issue', value: ';' }]), { restricts: true, issuers: [], wildOnly: false });
   assert.deepEqual(caaPolicy([{ tag: 'issuewild', value: 'digicert.com' }]), { restricts: false, issuers: [], wildOnly: true });
   assert.deepEqual(caaPolicy([{ tag: 'issue', value: 'digicert.com; cansignhttpexchanges=yes' }, { tag: 'issuewild', value: 'letsencrypt.org' }]), { restricts: true, issuers: ['digicert.com'], wildOnly: false });
+  // RFC 8659 4.1: a critical property with a tag CAs do not know forbids every CA from issuing
+  assert.deepEqual(caaPolicy([{ tag: 'iodef', value: 'mailto:a@b.c' }, { tag: 'tbs', value: 'x', critical: true }]), { restricts: true, issuers: [], wildOnly: false, criticalTag: 'tbs' });
+  assert.deepEqual(caaPolicy([{ tag: 'issue', value: 'letsencrypt.org', critical: true }]), { restricts: true, issuers: ['letsencrypt.org'], wildOnly: false }, 'a known critical tag is ordinary');
+  assert.deepEqual(caaPolicy([{ tag: 'tbs', value: 'x' }]), { restricts: false, issuers: [], wildOnly: false }, 'a non-critical unknown tag is ignored');
+  const { parseAnswer } = await import('../src/scan/resolve.js');
+  assert.deepEqual(parseAnswer('CAA', '128 tbs "x"'), { tag: 'tbs', value: 'x', critical: true });
+  assert.deepEqual(parseAnswer('CAA', '\\# 7 80 03 74 62 73 78 79'), { tag: 'tbs', value: 'xy', critical: true });
+  const { scanDns } = await import('../src/scan/dns.js');
+  const caaLookup = async (n, t) => ({ answers: t === 'CAA' && n === 'acme.com' ? [{ tag: 'tbs', value: 'x', critical: true }] : [] });
+  const caaFinding = (await scanDns('acme.com', caaLookup)).findings.find((f) => f.id === 'dns.caa');
+  assert.equal(caaFinding.status, 'pass');
+  assert.match(caaFinding.detail, /critical CAA property 'tbs'/);
 });
 
 test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async () => {
@@ -225,6 +266,24 @@ test('SPF redirect= is followed when the record has no all mechanism (RFC 7208 6
   assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=none.example.com', lookup), { verdict: 'broken', via: 'none.example.com' });
   assert.equal(await resolveSpfVerdict('v=spf1 redirect=down.example.com', lookup), null);
   assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=loop.example.com', lookup), { verdict: 'neutral', via: 'loop.example.com' }); // bounded
+});
+
+test('SPF repeating redirect= or exp= is a permanent error (RFC 7208 6)', async () => {
+  assert.equal(spfDuplicateModifier('v=spf1 redirect=a.example redirect=b.example'), 'redirect');
+  assert.equal(spfDuplicateModifier('v=spf1 -all exp=a.example EXP=b.example'), 'exp');
+  assert.equal(spfDuplicateModifier('v=spf1 redirect=a.example exp=b.example'), null);
+  assert.equal(spfDuplicateModifier('v=spf1 include:redirect.example -all'), null);
+  assert.equal(spfDuplicateModifier(null), null);
+  const lookup = async (n) => ({ 'a.example': ['v=spf1 -all'], 'b.example': ['v=spf1 -all exp=x.example exp=y.example'] }[n] || []);
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=a.example redirect=a.example', lookup), { verdict: 'dupmod', via: null, mod: 'redirect' });
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 mx -all exp=e.example exp=e.example', lookup), { verdict: 'dupmod', via: null, mod: 'exp' });
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=b.example', lookup), { verdict: 'dupmod', via: 'b.example', mod: 'exp' });
+  assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=a.example', lookup), { verdict: 'strict', via: 'a.example' });
+});
+
+test('isDmarcRecord: whitespace around = is allowed (RFC 7489 6.4); DMARC10 / DMARC1x are not DMARC', () => {
+  for (const r of ['v=DMARC1; p=reject', 'v = DMARC1; p=reject', 'V=dmarc1;p=none', 'v=DMARC1', 'v=DMARC1 ;p=none']) assert.equal(isDmarcRecord(r), true, r);
+  for (const r of ['v=DMARC10; p=reject', 'v=DMARC1x', 'v=spf1 -all', ' p=reject; v=DMARC1', '']) assert.equal(isDmarcRecord(r), false, r);
 });
 
 test('findDmarc climbs to the parent domain and never asks the bare TLD', async () => {
@@ -327,11 +386,23 @@ test('clickjacking protection needs XFO DENY/SAMEORIGIN or a non-wildcard frame-
   assert.equal(framingRestricted('sameorigin', null), true);
   assert.equal(framingRestricted('ALLOWALL', null), false);
   assert.equal(framingRestricted('ALLOW-FROM https://a.com', null), false);
+  // Several distinct values (repeated headers are comma-joined): blocked if any is deny/sameorigin/allowall.
+  assert.equal(framingRestricted('ALLOW-FROM https://a.com, DENY', null), true);
+  assert.equal(framingRestricted('DENY, SAMEORIGIN', null), true);
+  assert.equal(framingRestricted('DENY, DENY', null), true);
+  assert.equal(framingRestricted('foo, bar', null), false);
+  assert.equal(framingRestricted('', null), false);
   assert.equal(framingRestricted(null, "default-src 'self'; frame-ancestors 'none'"), true);
   assert.equal(framingRestricted(null, 'frame-ancestors *'), false);
   assert.equal(framingRestricted(null, 'frame-ancestors'), true);
   assert.equal(framingRestricted(null, "default-src 'self'"), false);
   assert.equal(framingRestricted('DENY', 'frame-ancestors *'), false);
+  // Only the first frame-ancestors of a policy counts; a repeat is ignored by browsers.
+  assert.equal(framingRestricted(null, "frame-ancestors *; frame-ancestors 'none'"), false);
+  assert.equal(framingRestricted(null, "frame-ancestors 'none'; frame-ancestors *"), true);
+  assert.equal(framingRestricted(null, "frame-ancestors *, frame-ancestors 'none'"), true);
+  for (const open of ['https:', "'self' https:", 'http: https:', 'https://*', 'HTTPS://*:*']) assert.equal(framingRestricted('DENY', `frame-ancestors ${open}`), false, open);
+  for (const tight of ["'self' https://partner.example", 'https://*.example.com', "'none'"]) assert.equal(framingRestricted(null, `frame-ancestors ${tight}`), true, tight);
 });
 
 test('domainExists: false only when every lookup answered empty', async () => {
@@ -363,6 +434,18 @@ test('scanDns: a failed A lookup beside an empty AAAA is unknown, not "no addres
   assert.match(r.detail, /only www\.acme\.com/);
 });
 
+test('scanDns: no NS answer anywhere up the tree is unchecked (filtered resolver), not "Only 0 name server found"', async () => {
+  const { scanDns } = await import('../src/scan/dns.js');
+  const lookup = async (n, t) => ({ answers: t === 'A' ? ['93.184.215.14'] : [], secure: null });
+  const ns = (await scanDns('example.com', lookup)).findings.find((f) => f.id === 'dns.ns');
+  assert.equal(ns.status, 'info');
+  assert.equal(ns.weight, 0);
+  assert.doesNotMatch(ns.detail, /Only 0/);
+  const one = (await scanDns('example.com', async (n, t) => ({ answers: t === 'NS' ? ['a.ns'] : t === 'A' ? ['1.2.3.4'] : [], secure: null }))).findings.find((f) => f.id === 'dns.ns');
+  assert.equal(one.status, 'warn');
+  assert.match(one.detail, /Only 1 name server/);
+});
+
 test('narrative: a failed volume call is not reported as "no news coverage"', async () => {
   const { scanNarrative } = await import('../src/scan/narrative.js');
   const orig = globalThis.fetch;
@@ -381,6 +464,9 @@ test('narrative: a failed volume call is not reported as "no news coverage"', as
     assert.doesNotMatch(vol.detail, /No news coverage/);
     assert.match(vol.detail, /At least 2 recent article/);
     assert.equal(r.facts.mentions30d, null);
+    const spikeF = r.findings.find((f) => f.id === 'nar.spike');
+    assert.equal(spikeF?.status, 'info');
+    assert.equal(spikeF.weight, 0);
   } finally {
     globalThis.fetch = orig;
     if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
@@ -431,8 +517,16 @@ test('parseMtaStsPolicy reads mode, mx and max_age; rejects invalid policies', a
   const { parseMtaStsPolicy } = await import('../src/scan/email.js');
   assert.deepEqual(parseMtaStsPolicy('version: STSv1\r\nmode: enforce\r\nmx: mail.example.com\r\nmx: *.Example.net\r\nmax_age: 86400\r\n'),
     { mode: 'enforce', mx: ['mail.example.com', '*.example.net'], maxAge: 86400 });
-  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: testing\n').mode, 'testing');
-  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: TESTING\n').mode, 'testing');
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: testing\nmx: mx.a.com\nmax_age: 0\n').mode, 'testing');
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: TESTING\nmx: mx.a.com\nmax_age: 604800\n').mode, 'testing');
+  assert.deepEqual(parseMtaStsPolicy('version: STSv1\nmode: none\nmax_age: 86400\n'), { mode: 'none', mx: [], maxAge: 86400 });
+  // max_age and (outside mode: none) mx are required (RFC 8461 3.2); senders discard such policies.
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: enforce\nmx: mx.a.com\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: enforce\nmx: mx.a.com\nmax_age: 1d\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: enforce\nmx: mx.a.com\nmax_age: -1\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: enforce\nmx: mx.a.com\nmax_age: 31557601\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: enforce\nmax_age: 86400\n'), null);
+  assert.equal(parseMtaStsPolicy('version: STSv1\nmode: testing\nmax_age: 86400\n'), null);
   assert.equal(parseMtaStsPolicy('version: STSv2\nmode: enforce\n'), null);
   assert.equal(parseMtaStsPolicy('version: STSv1\nmode: strict\n'), null);
   assert.equal(parseMtaStsPolicy('<html><body>Not found</body></html>'), null);
@@ -443,7 +537,7 @@ test('fetchMtaStsPolicy: 200 + valid policy, non-200/redirect/bad cert are probl
   const { fetchMtaStsPolicy } = await import('../src/scan/email.js');
   const ok = async () => true;
   const res = (status, body) => async () => new Response(body, { status });
-  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(200, 'version: STSv1\nmode: testing\n') })).policy.mode, 'testing');
+  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(200, 'version: STSv1\nmode: testing\nmx: mx.a.com\nmax_age: 86400\n') })).policy.mode, 'testing');
   assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(404, 'nope') })).problem, /HTTP 404/);
   assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(301, '') })).problem, /redirects/);
   assert.match((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: res(200, '<html>soft 404</html>') })).problem, /not a valid/);
@@ -465,14 +559,15 @@ test('mxMatchesPolicy: exact names and one-label wildcards (RFC 8461 4.1)', asyn
   assert.equal(mxMatchesPolicy('example-com.mail.protection.outlook.com', ['*.mail.protection.outlook.com']), true);
 });
 
-test('scanEmail DMARC: missing/invalid p= is a fail, invalid inherited sp= falls back to p= (mocked DoH)', async () => {
+test('scanEmail DMARC: missing/invalid p= is a fail, an invalid sp= voids the record (RFC 7489 6.6.3) (mocked DoH)', async () => {
   const { scanEmail } = await import('../src/scan/email.js');
   const zone = {
     'nop.test': ['v=spf1 -all'], '_dmarc.nop.test': ['v=DMARC1; rua=mailto:d@nop.test'],
     'badp.test': ['v=spf1 -all'], '_dmarc.badp.test': ['v=DMARC1; p=rejected; rua=mailto:d@badp.test'],
-    'sub.badsp.test': ['v=spf1 -all'], '_dmarc.badsp.test': ['v=DMARC1; p=reject; sp=bogus; rua=mailto:d@badsp.test'],
+    'badsp.test': ['v=spf1 -all'], 'sub.badsp.test': ['v=spf1 -all'], '_dmarc.badsp.test': ['v=DMARC1; p=reject; sp=bogus; rua=mailto:d@badsp.test'],
     'bare.test': ['v=spf1 -all'], '_dmarc.bare.test': ['v=DMARC1; p=reject; rua=d@bare.test'],
     'two.test': ['v=spf1 -all'], '_dmarc.two.test': ['v=DMARC1; p=reject; rua=mailto:a@two.test,mailto:b@x.test!10m'],
+    'dup.test': ['v=spf1 -all'], '_dmarc.dup.test': ['v=DMARC1; p=none; P=reject; rua=mailto:d@dup.test'],
   };
   const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
   process.env.GNOSIS_OFFLINE = '0';
@@ -489,7 +584,11 @@ test('scanEmail DMARC: missing/invalid p= is a fail, invalid inherited sp= falls
     const b = await dmarc('badp.test');
     assert.equal(b.status, 'fail'); assert.match(b.detail, /invalid p=rejected/);
     const c = await dmarc('sub.badsp.test');
-    assert.equal(c.status, 'pass'); assert.match(c.detail, /p=reject\) \(inherited from badsp\.test\)/);
+    assert.equal(c.status, 'fail'); assert.match(c.detail, /\(inherited from badsp\.test\) has an invalid sp=bogus/);
+    const c2 = await dmarc('badsp.test'); // the domain itself too: receivers act as p=none
+    assert.equal(c2.status, 'fail'); assert.match(c2.detail, /invalid sp=bogus/);
+    const d = await dmarc('dup.test'); // a repeated tag voids the record (RFC 6376 3.2 via RFC 7489 6.4)
+    assert.equal(d.status, 'fail'); assert.match(d.detail, /contains p= more than once/);
     const rua = async (d) => (await scanEmail(d)).findings.find((f) => f.id === 'mail.dmarc.rua');
     assert.equal((await rua('bare.test'))?.status, 'warn'); // bare address: no reports
     assert.equal(await rua('two.test'), undefined); // valid URI list: no finding
@@ -498,6 +597,17 @@ test('scanEmail DMARC: missing/invalid p= is a fail, invalid inherited sp= falls
     globalThis.fetch = realFetch;
     if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
   }
+});
+
+test('nosniffEnabled: only the first X-Content-Type-Options value counts (Fetch determine nosniff)', async () => {
+  const { nosniffEnabled } = await import('../src/scan/web.js');
+  assert.equal(nosniffEnabled('nosniff'), true);
+  assert.equal(nosniffEnabled(' NoSniff '), true);
+  assert.equal(nosniffEnabled('nosniff, foo'), true);
+  assert.equal(nosniffEnabled('foo, nosniff'), false);
+  assert.equal(nosniffEnabled('nosniff; mode=block'), false);
+  assert.equal(nosniffEnabled(''), false);
+  assert.equal(nosniffEnabled(null), false);
 });
 
 test('referrerPolicyLeaks: last recognised token wins; unsafe-url and no-referrer-when-downgrade leak', async () => {
@@ -509,6 +619,31 @@ test('referrerPolicyLeaks: last recognised token wins; unsafe-url and no-referre
   assert.equal(referrerPolicyLeaks('unsafe-url, strict-origin'), null);
   assert.equal(referrerPolicyLeaks('origin, made-up-value'), null);
   assert.equal(referrerPolicyLeaks(''), null);
+});
+
+test('referrerPolicyRecognised: a header naming no known policy is ignored by browsers', async () => {
+  const { referrerPolicyRecognised } = await import('../src/scan/web.js');
+  assert.equal(referrerPolicyRecognised('strict-origin-when-cross-origin'), true);
+  assert.equal(referrerPolicyRecognised('foo, No-Referrer'), true);
+  assert.equal(referrerPolicyRecognised('foo'), false);
+  assert.equal(referrerPolicyRecognised('no-referrer; strict'), false);
+  assert.equal(referrerPolicyRecognised(''), false);
+  assert.equal(referrerPolicyRecognised(null), false);
+});
+
+test('permissionsPolicyParses: only a valid structured-field dictionary is honoured by browsers', async () => {
+  const { permissionsPolicyParses } = await import('../src/scan/web.js');
+  assert.equal(permissionsPolicyParses('camera=(), microphone=(), geolocation=(), payment=()'), true);
+  assert.equal(permissionsPolicyParses('geolocation=(self "https://a.example"), fullscreen=*'), true);
+  assert.equal(permissionsPolicyParses('interest-cohort=()'), true);
+  assert.equal(permissionsPolicyParses('camera=();report-to=main,  usb=self'), true);
+  assert.equal(permissionsPolicyParses("camera 'none'; microphone 'none'"), false);
+  assert.equal(permissionsPolicyParses('Camera=()'), false);
+  assert.equal(permissionsPolicyParses('camera=(),'), false);
+  assert.equal(permissionsPolicyParses('camera=("a)'), false);
+  assert.equal(permissionsPolicyParses('camera=(self)x'), false);
+  assert.equal(permissionsPolicyParses(''), false);
+  assert.equal(permissionsPolicyParses(null), false);
 });
 
 test('summarizeCt ignores e-mail SANs from S/MIME certificates', () => {
@@ -531,12 +666,36 @@ test("cspAllowsInlineScripts: 'unsafe-inline' without nonce/hash/strict-dynamic 
   assert.equal(cspAllowsInlineScripts("script-src 'unsafe-inline' 'sha256-xyz='"), false);
   assert.equal(cspAllowsInlineScripts("script-src 'unsafe-inline' 'strict-dynamic' https:"), false);
   assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline', script-src 'self'"), false);
+  // script-src-elem overrides script-src for <script> elements (CSP3).
+  assert.equal(cspAllowsInlineScripts("script-src 'self'; script-src-elem 'self' 'unsafe-inline'"), true);
+  // Inline event handlers (onerror=...) obey script-src-attr, else script-src, else default-src (CSP3),
+  // so blocking only <script> elements still lets an injected <img onerror> run.
+  assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline'; script-src-elem 'self'"), true);
+  assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline'; script-src-elem 'self'; script-src-attr 'none'"), false);
+  assert.equal(cspAllowsInlineScripts("script-src 'self'; script-src-attr 'unsafe-inline'"), true);
+  assert.equal(cspAllowsInlineScripts("default-src 'self'; script-src-attr 'unsafe-inline' 'sha256-abc='"), false);
   assert.equal(cspAllowsInlineScripts("SCRIPT-SRC 'self' 'UNSAFE-INLINE'"), true);
+});
+
+test('cspAllowsAnyScriptHost: a wildcard script source lets an injected <script src> load from any site', async () => {
+  const { cspAllowsAnyScriptHost } = await import('../src/scan/web.js');
+  assert.equal(cspAllowsAnyScriptHost("default-src 'self'"), false);
+  assert.equal(cspAllowsAnyScriptHost('default-src *'), true);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'self' https:"), true);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'self' data:"), true);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'self' https://*"), true);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'self' https://*.example.com"), false);
+  assert.equal(cspAllowsAnyScriptHost("default-src *; script-src 'self'"), false);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'self'; script-src-elem *"), true);
+  assert.equal(cspAllowsAnyScriptHost("script-src 'nonce-abc' 'strict-dynamic' https: *"), false);
+  assert.equal(cspAllowsAnyScriptHost("default-src *, script-src 'self'"), false);
+  assert.equal(cspAllowsAnyScriptHost("frame-ancestors 'none'"), false);
+  assert.equal(cspAllowsAnyScriptHost('DEFAULT-SRC HTTPS:'), true);
 });
 
 test('scanEmail TLS-RPT: a record without rua= is not "enabled" (mocked DoH)', async () => {
   const { scanEmail } = await import('../src/scan/email.js');
-  const txt = { '_smtp._tls.norua.test': ['v=TLSRPTv1;'], '_smtp._tls.rua.test': ['v=TLSRPTv1; rua=mailto:tls@rua.test'] };
+  const txt = { '_smtp._tls.norua.test': ['v=TLSRPTv1;'], '_smtp._tls.rua.test': ['v=TLSRPTv1; rua=mailto:tls@rua.test'], '_smtp._tls.two.test': ['v=TLSRPTv1; rua=mailto:a@two.test', 'v=TLSRPTv1; rua=mailto:b@two.test'] };
   const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
   process.env.GNOSIS_OFFLINE = '0';
   globalThis.fetch = async (url) => {
@@ -550,6 +709,8 @@ test('scanEmail TLS-RPT: a record without rua= is not "enabled" (mocked DoH)', a
     assert.equal((await rpt('norua.test')).status, 'info');
     assert.match((await rpt('norua.test')).detail, /no valid rua=/);
     assert.equal((await rpt('rua.test')).status, 'pass');
+    assert.equal((await rpt('two.test')).status, 'info');
+    assert.match((await rpt('two.test')).detail, /More than one TLS-RPT record/);
   } finally {
     globalThis.fetch = realFetch;
     if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
@@ -609,12 +770,53 @@ test('scanEmail SPF: a broken include is a fail (mocked DoH)', async () => {
   }
 });
 
+test('spfLookupCount collects pass-qualified includes whose record passes everyone (+all, wide range)', async () => {
+  const zone = {
+    'plus.test': ['v=spf1 +all'], 'bare.test': ['v=spf1 all'], 'wide.test': ['v=spf1 ip4:0.0.0.0/1 ip4:128.0.0.0/1 -all'],
+    'ok.test': ['v=spf1 ip4:192.0.2.1 -all'], 'outer.test': ['v=spf1 include:plus.test -all'], 'red.test': ['v=spf1 include:bare.test'],
+  };
+  const look = async (n) => zone[n] ?? [];
+  const run = async (rec) => { const open = []; await spfLookupCount(rec, look, { open }); return open; };
+  assert.deepEqual(await run('v=spf1 include:ok.test include:plus.test -all'), [{ name: 'plus.test', term: '+all' }]);
+  assert.deepEqual(await run('v=spf1 +include:bare.test -all'), [{ name: 'bare.test', term: 'all' }]);
+  assert.deepEqual(await run('v=spf1 include:wide.test ~all'), [{ name: 'wide.test', term: 'ip4:0.0.0.0/1' }]);
+  assert.deepEqual(await run('v=spf1 include:outer.test -all'), [{ name: 'plus.test', term: '+all' }], 'nested pass includes');
+  assert.deepEqual(await run('v=spf1 redirect=red.test'), [{ name: 'bare.test', term: 'all' }], 'includes inside a redirect target');
+  assert.deepEqual(await run('v=spf1 include:ok.test -all'), []);
+  assert.deepEqual(await run('v=spf1 -include:plus.test ~include:plus.test ?include:plus.test -all'), [], 'non-pass qualifiers do not authorize');
+  assert.deepEqual(await run('v=spf1 -all include:plus.test'), [], 'after the all is never evaluated');
+  assert.deepEqual(await run('v=spf1 -include:outer.test -all'), [], 'nested under a fail-qualified include');
+  zone['hop.test'] = ['v=spf1 redirect=plus.test'];
+  assert.deepEqual(await run('v=spf1 include:hop.test -all'), [{ name: 'plus.test', term: '+all' }], 'redirect inside an included record');
+  assert.deepEqual(await run('v=spf1 redirect=plus.test'), [], 'a top-level redirect is judged by resolveSpfVerdict');
+});
+
+test('scanEmail SPF: an include that passes everyone is a fail (mocked DoH)', async () => {
+  const { scanEmail } = await import('../src/scan/email.js');
+  const txt = { 'oi.test': ['v=spf1 include:_spf.vendor.test -all'], '_spf.vendor.test': ['v=spf1 ip4:192.0.2.0/24 +all'] };
+  const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
+  process.env.GNOSIS_OFFLINE = '0';
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    const name = u.searchParams.get('name').replace(/\.$/, ''), type = u.searchParams.get('type');
+    const Answer = type === 'TXT' ? (txt[name] || []).map((r) => ({ type: 16, data: `"${r}"` })) : [];
+    return new Response(JSON.stringify({ Status: 0, Answer }), { status: 200 });
+  };
+  try {
+    const f = (await scanEmail('oi.test')).findings.find((x) => x.id === 'mail.spf');
+    assert.equal(f.status, 'fail'); assert.match(f.detail, /includes _spf\.vendor\.test, whose record contains \+all/);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
+  }
+});
+
 test('caaFromSystem: tag read from the key, empty issue value kept as issue', async () => {
   const { caaFromSystem } = await import('../src/scan/resolve.js');
   assert.deepEqual(caaFromSystem({ critical: 0, type: 'CAA', issue: 'letsencrypt.org' }), { tag: 'issue', value: 'letsencrypt.org' });
   assert.deepEqual(caaFromSystem({ critical: 0, issue: '' }), { tag: 'issue', value: '' });
   assert.deepEqual(caaFromSystem({ critical: 0, issuewild: ';' }), { tag: 'issuewild', value: ';' });
-  assert.deepEqual(caaFromSystem({ critical: 128, iodef: 'mailto:a@b.c' }), { tag: 'iodef', value: 'mailto:a@b.c' });
+  assert.deepEqual(caaFromSystem({ critical: 128, iodef: 'mailto:a@b.c' }), { tag: 'iodef', value: 'mailto:a@b.c', critical: true });
   assert.deepEqual(caaFromSystem({ critical: 0, contactemail: 'a@b.c' }), { tag: 'contactemail', value: 'a@b.c' });
 });
 
@@ -652,4 +854,155 @@ test('narrative: a query GDELT answers with error text is not reported as a time
     globalThis.fetch = orig;
     if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
   }
+});
+
+test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 443-only timeout is a fail', async () => {
+  const { noHttpsFinding } = await import('../src/scan/web.js');
+  const both = noHttpsFinding('timed out', 'timed out');
+  assert.equal(both.status, 'info');
+  assert.equal(both.weight ?? 0, 0);
+  assert.equal(noHttpsFinding('timed out', undefined).status, 'fail');
+  assert.equal(noHttpsFinding('timed out', 'connection refused').status, 'fail');
+  assert.equal(noHttpsFinding('connection refused', 'timed out').status, 'fail');
+  assert.match(noHttpsFinding('connection refused').detail, /\(connection refused\)/);
+  // Seen live on a filtered network: both ports reset. That is the path, not the site.
+  assert.equal(noHttpsFinding('connection reset', 'connection reset').status, 'info');
+  assert.equal(noHttpsFinding('connection reset', 'timed out').status, 'info');
+  assert.equal(noHttpsFinding('timed out', 'connection reset').status, 'info');
+  assert.equal(noHttpsFinding('connection reset', undefined).status, 'fail');
+  assert.equal(noHttpsFinding('connection reset', 'connection refused').status, 'fail');
+});
+
+test('summarizeCt: numbered staging and admin hosts (dev2, staging01, db1) are flagged, longer words are not', () => {
+  const s = summarizeCt([
+    { name_value: 'dev2.acme.com\nstaging01.acme.com\ndb1.acme.com\njenkins-3.acme.com', not_after: '2999-01-01T00:00:00' },
+    { name_value: 'developer.acme.com\ntesting.acme.com\nadministration.acme.com\nshop2.acme.com', not_after: '2999-01-01T00:00:00' },
+  ], 'acme.com');
+  assert.deepEqual(s.risky, ['db1.acme.com', 'dev2.acme.com', 'jenkins-3.acme.com', 'staging01.acme.com']);
+});
+
+test('hstsFinding: max-age=0 switches HSTS off (fail), short is warn, 180+ days passes', async () => {
+  const { hstsFinding } = await import('../src/scan/web.js');
+  assert.equal(hstsFinding('max-age=0').status, 'fail');
+  assert.equal(hstsFinding('includeSubDomains').status, 'fail');
+  assert.equal(hstsFinding('max-age=86400').status, 'warn');
+  assert.match(hstsFinding('max-age=86400').detail, /only 1 days/);
+  assert.equal(hstsFinding('max-age=31536000; includeSubDomains').status, 'pass');
+  assert.equal(hstsFinding('max-age=0').id, 'web.h.strict-transport-security');
+  // RFC 6797 6.1: a repeated directive makes the header invalid; only the first header counts (8.1).
+  assert.equal(hstsFinding('max-age=31536000; max-age=0').status, 'fail');
+  assert.match(hstsFinding('max-age=31536000; includeSubDomains; IncludeSubDomains').detail, /includesubdomains directive appears more than once/);
+  assert.equal(hstsFinding('max-age=31536000; includeSubDomains, max-age=31536000').status, 'pass');
+  assert.equal(hstsFinding('max-age=31536000; preload').status, 'pass');
+});
+
+test('HTTPS home page redirecting to plain HTTP: a downgrade fail, and HSTS seen there is ignored (RFC 6797 8.1)', async () => {
+  const { downgradeFinding, hstsFinding } = await import('../src/scan/web.js');
+  const d = downgradeFinding('http://www.acme.com/home');
+  assert.equal(d.id, 'web.downgrade');
+  assert.equal(d.status, 'fail');
+  assert.match(d.detail, /plain HTTP \(www\.acme\.com\)/);
+  assert.equal(downgradeFinding('https://www.acme.com/'), null);
+  assert.equal(downgradeFinding(undefined), null);
+  assert.equal(downgradeFinding('not a url'), null);
+  const h = hstsFinding('max-age=31536000; includeSubDomains', 'HSTS', 2, { plain: true });
+  assert.equal(h.status, 'fail');
+  assert.equal(h.id, 'web.h.strict-transport-security');
+  assert.match(h.detail, /browsers ignore it/);
+  assert.equal(hstsFinding('max-age=31536000', 'HSTS', 2, { plain: false }).status, 'pass');
+});
+
+test('summarizeCt: wildcard means a certificate for exactly *.domain (any case), not *.domain.au', async () => {
+  const { summarizeCt } = await import('../src/scan/ct.js');
+  assert.equal(summarizeCt([{ name_value: 'www.acme.com\n*.acme.com.au' }], 'acme.com').wildcard, false);
+  assert.equal(summarizeCt([{ name_value: '*.shop.acme.com' }], 'acme.com').wildcard, false);
+  assert.equal(summarizeCt([{ name_value: 'www.acme.com\n*.ACME.com' }], 'acme.com').wildcard, true);
+});
+
+test('GNOSIS_SEAL_KEY must be Ed25519: an RSA key is refused with a clear message, an Ed25519 key is used', async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const saved = process.env.GNOSIS_SEAL_KEY;
+  try {
+    process.env.GNOSIS_SEAL_KEY = generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+    const rsa = await import('../src/seal.js?rsa');
+    assert.throws(() => rsa.sealKeys(), /must be an Ed25519 private key \(got rsa\)/);
+    process.env.GNOSIS_SEAL_KEY = Buffer.from(generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64');
+    const ed = await import('../src/seal.js?ed25519');
+    assert.equal(ed.sealKeys().dev, false);
+  } finally {
+    if (saved === undefined) delete process.env.GNOSIS_SEAL_KEY; else process.env.GNOSIS_SEAL_KEY = saved;
+  }
+});
+
+test('AI summary prompt lists failures before warnings and info, so 25-line cap never drops a fail', async () => {
+  const { summaryPrompt } = await import('../src/ai/summary.js');
+  const info = Array.from({ length: 30 }, (_, i) => ({ status: 'info', title: `Note ${i}`, detail: 'n', weight: 0 }));
+  const sections = {
+    web: { findings: [...info, { status: 'warn', title: 'Light', detail: 'w', weight: 1 }] },
+    mail: { findings: [{ status: 'pass', title: 'Ok', detail: 'p', weight: 2 }, { status: 'fail', title: 'No DMARC', detail: 'f', weight: 3 }, { status: 'fail', title: 'No CAA', detail: 'f', weight: 1 }] },
+  };
+  const [, user] = summaryPrompt({ domain: 'a.com', overall: { grade: 'D' }, sections });
+  const lines = user.content.split('\n').filter((l) => l.startsWith('- ['));
+  assert.equal(lines.length, 25);
+  assert.match(lines[0], /^- \[fail\] No DMARC/);
+  assert.match(lines[1], /^- \[fail\] No CAA/);
+  assert.match(lines[2], /^- \[warn\] Light/);
+  assert.match(lines[3], /^- \[info\] Note 0:/);
+  assert.ok(!user.content.includes('Ok'));
+});
+
+test('sealPayload signs only weighted findings, sorted, and never the finding text', async () => {
+  const { sealPayload } = await import('../src/seal.js');
+  const scan = {
+    domain: 'a.com', scannedAt: '2026-12-10T10:00:00.000Z', overall: { grade: 'B', score: 81 },
+    pillars: { self: { grade: 'B' }, enemy: { grade: 'A' } },
+    sections: {
+      web: { findings: [{ id: 'web.tls', status: 'pass', weight: 3, detail: 'secret-ish detail' }, { id: 'web.note', status: 'info', weight: 0 }] },
+      mail: { findings: [{ id: 'mail.dmarc', status: 'fail', weight: 3 }] },
+    },
+  };
+  const p = sealPayload(scan);
+  assert.deepEqual(p.checks, ['mail.dmarc:fail', 'web.tls:pass']);
+  assert.equal(p.grade, 'B'); assert.equal(p.self, 'B'); assert.equal(p.enemy, 'A'); assert.equal(p.v, 1);
+  assert.ok(!JSON.stringify(p).includes('secret-ish'));
+});
+
+test('withTimeout rejects with the label after the deadline and passes results through', async () => {
+  const { withTimeout } = await import('../src/scan/util.js');
+  assert.equal(await withTimeout(Promise.resolve(7), 50, 'x'), 7);
+  await assert.rejects(withTimeout(new Promise(() => {}), 20, 'CT lookup'), /CT lookup timed out/);
+  await assert.rejects(withTimeout(Promise.reject(new Error('boom')), 50, 'x'), /boom/);
+});
+
+test('isSpfRecord: "v=spf1" must be followed by a space or the end (RFC 7208 4.5)', () => {
+  for (const r of ['v=spf1 -all', 'v=spf1', 'V=SPF1 mx ~all', 'v=spf1\tmx -all']) assert.equal(isSpfRecord(r), true, r);
+  for (const r of ['v=spf1-all', 'v=spf10 -all', 'v=spf1.0 -all', ' v=spf1 -all', 'spf2.0/pra -all', null]) assert.equal(isSpfRecord(r), false, String(r));
+});
+
+test('mtaStsRecordId requires a valid id= (RFC 8461 3.1); a record without one is no policy', async () => {
+  const { mtaStsRecordId } = await import('../src/scan/email.js');
+  assert.equal(mtaStsRecordId('v=STSv1; id=20240101T000000'), '20240101T000000');
+  assert.equal(mtaStsRecordId('v=STSv1;id=abc123;'), 'abc123');
+  assert.equal(mtaStsRecordId('v=STSv1 ; id=abc ; ext=1'), 'abc');
+  assert.equal(mtaStsRecordId('v=STSv1;'), null);
+  assert.equal(mtaStsRecordId('v=STSv1'), null);
+  assert.equal(mtaStsRecordId('v=STSv1; id='), null);
+  assert.equal(mtaStsRecordId('v=STSv1; id=2024-01-01'), null); // only letters and digits
+  assert.equal(mtaStsRecordId(`v=STSv1; id=${'a'.repeat(33)}`), null); // at most 32
+  assert.equal(mtaStsRecordId('v=STSv1; xid=abc'), null);
+  assert.equal(mtaStsRecordId(null), null);
+});
+
+test('isMtaStsRecord / isTlsRptRecord need the version then ";" or the end (RFC 8461 3.1, RFC 8460 3)', async () => {
+  const { isMtaStsRecord, isTlsRptRecord } = await import('../src/scan/email.js');
+  assert.equal(isMtaStsRecord('v=STSv1; id=abc'), true);
+  assert.equal(isMtaStsRecord('v=STSv1 ;id=abc'), true);
+  assert.equal(isMtaStsRecord('v=STSv1'), true);
+  assert.equal(isMtaStsRecord('v=STSv1.0; id=abc'), false);
+  assert.equal(isMtaStsRecord('v=STSv1-x; id=abc'), false);
+  assert.equal(isMtaStsRecord('v=spf1 -all'), false);
+  assert.equal(isTlsRptRecord('v=TLSRPTv1; rua=mailto:a@b.test'), true);
+  assert.equal(isTlsRptRecord('v=TLSRPTv1;rua=mailto:a@b.test'), true);
+  assert.equal(isTlsRptRecord('v=TLSRPTv1.1; rua=mailto:a@b.test'), false);
+  assert.equal(isTlsRptRecord('v=TLSRPTv1-test; rua=mailto:a@b.test'), false);
 });

@@ -57,6 +57,18 @@ export const certErrorText = (code) => CERT_ERRORS[code] || (code ? String(code)
 // Why a page request failed, in a few words: a certificate rejection carries Node's long altnames message.
 export const readFailure = (e) => e?.name === 'TimeoutError' ? 'timed out' : CERT_ERRORS[e?.code] || tlsReason(e) || e?.message || 'unknown error';
 
+// No certificate could be read. When port 443 and port 80 both timed out or were reset, nothing on the host
+// answered this scanner: that is a network path problem (scanner blocked or filtered, host down for the
+// moment), not proof that the site has no HTTPS, so it is reported without weight instead of failing the
+// whole section. A refusal is a real answer (nothing listens), and a reset on 443 alone is a broken HTTPS.
+const NO_ANSWER = ['timed out', 'connection reset'];
+export function noHttpsFinding(tlsWhy, httpWhy) {
+  if (NO_ANSWER.includes(tlsWhy) && NO_ANSWER.includes(httpWhy)) {
+    return finding('web.tls', 'HTTPS certificate', 'info', 'Neither port 443 nor port 80 answered this scanner (timed out or reset), so HTTPS could not be checked. The site may be down, or blocking or filtering scanners; try again shortly.', null, 0);
+  }
+  return finding('web.tls', 'HTTPS certificate', 'fail', `No HTTPS service answered on port 443${tlsWhy ? ` (${tlsWhy})` : ''}.`, 'Serve the site over HTTPS with a valid certificate.', 3);
+}
+
 export async function certInfo(host, port = 443) {
   try { return await certInfoOnce(host, port, {}); } catch (e) {
     if (!isProtocolError(e)) throw e;
@@ -161,7 +173,24 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
 export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || ''));
 
 // HSTS max-age in seconds (RFC 6797 6.1.1: the value may be quoted, the directive name is case-insensitive).
-export const hstsMaxAge = (v) => Number((String(v || '').match(/(?:^|;)\s*max-age\s*=\s*"?(\d+)"?/i) || [])[1] || 0);
+// Only the first header counts (8.1; several arrive comma-joined), so 'includeSubDomains, max-age=31536000'
+// has no max-age, and the value must be all digits ('max-age=31536000abc' is not a delta-seconds).
+export const hstsMaxAge = (v) => Number((String(v || '').split(',')[0].match(/(?:^|;)\s*max-age\s*=\s*(?:"(\d+)"|(\d+))\s*(?:;|$)/i) || []).slice(1).find(Boolean) || 0);
+
+// Why browsers would ignore this Strict-Transport-Security value, or null. Only the first header counts
+// (RFC 6797 8.1; several arrive comma-joined), and a directive may appear only once (6.1), so
+// 'max-age=31536000; max-age=0' is dropped as a whole rather than graded on the first max-age.
+export function hstsInvalid(v) {
+  const first = String(v || '').split(',')[0];
+  const seen = new Set();
+  for (const d of first.split(';')) {
+    const name = d.split('=')[0].trim().toLowerCase();
+    if (!name) continue;
+    if (seen.has(name)) return `the ${name} directive appears more than once`;
+    seen.add(name);
+  }
+  return null;
+}
 
 // Does a Content-Security-Policy value limit scripts? Only default-src and script-src do; a policy of just
 // frame-ancestors or upgrade-insecure-requests does not stop injected scripts. Several headers arrive
@@ -178,41 +207,156 @@ export function referrerPolicyLeaks(v) {
   return last === 'unsafe-url' || last === 'no-referrer-when-downgrade' ? last : null;
 }
 
-// Does the CSP still let injected inline scripts run? A policy blocks them when its script-src (else
-// default-src) lacks 'unsafe-inline', or has a nonce/hash or 'strict-dynamic' (which make browsers ignore
-// 'unsafe-inline'). Every policy is enforced, so one blocking policy is enough.
+// Does Referrer-Policy hold any token browsers recognise? With none ('foo', empty), browsers ignore the
+// header and fall back to their default (W3C Referrer Policy 11.1), exactly as if it were missing.
+export function referrerPolicyRecognised(v) {
+  return String(v ?? '').split(',').some((t) => REFERRER_TOKENS.includes(t.trim().toLowerCase()));
+}
+
+// Does Permissions-Policy parse as a Structured Fields dictionary (RFC 8941 4.2.2)? Browsers ignore a
+// header that does not, such as one in the older Feature-Policy syntax ("camera 'none'; microphone 'none'")
+// or with upper-case feature names, so it restricts nothing.
+export function permissionsPolicyParses(v) {
+  const s = String(v ?? '');
+  let i = 0;
+  const ows = () => { while (s[i] === ' ' || s[i] === '\t') i++; };
+  const sp = () => { while (s[i] === ' ') i++; };
+  const key = () => {
+    if (!/[a-z*]/.test(s[i] || '')) return false;
+    while (/[a-z0-9_\-.*]/.test(s[i] || '')) i++;
+    return true;
+  };
+  const bare = () => {
+    const c = s[i] || '';
+    if (c === '"') {
+      for (i++; i < s.length; i++) {
+        if (s[i] === '\\') { if (!/["\\]/.test(s[i + 1] || '')) return false; i++; } else if (s[i] === '"') { i++; return true; } else if (s.charCodeAt(i) < 0x20 || s.charCodeAt(i) > 0x7e) return false;
+      }
+      return false;
+    }
+    if (c === '?') { if (!/[01]/.test(s[i + 1] || '')) return false; i += 2; return true; }
+    if (c === ':') { const m = /^:[A-Za-z0-9+/=]*:/.exec(s.slice(i)); if (!m) return false; i += m[0].length; return true; }
+    if (/[-0-9]/.test(c)) { const m = /^-?[0-9]{1,15}(\.[0-9]{1,3})?/.exec(s.slice(i)); if (!m) return false; i += m[0].length; return true; }
+    if (/[A-Za-z*]/.test(c)) { while (/[!#$%&'*+\-.^_`|~0-9A-Za-z:/]/.test(s[i] || '')) i++; return true; }
+    return false;
+  };
+  const params = () => {
+    while (s[i] === ';') { i++; sp(); if (!key()) return false; if (s[i] === '=') { i++; if (!bare()) return false; } }
+    return true;
+  };
+  const item = () => bare() && params();
+  const member = () => {
+    if (s[i] !== '(') return item();
+    i++;
+    for (;;) {
+      sp();
+      if (s[i] === ')') { i++; return params(); }
+      if (!item()) return false;
+      if (s[i] !== ' ' && s[i] !== ')') return false;
+    }
+  };
+  sp();
+  if (i >= s.length) return false;
+  for (;;) {
+    if (!key()) return false;
+    if (s[i] === '=') { i++; if (!member()) return false; } else if (!params()) return false;
+    ows();
+    if (i >= s.length) return true;
+    if (s[i] !== ',') return false;
+    i++; ows();
+    if (i >= s.length) return false;
+  }
+}
+
+// X-Content-Type-Options turns sniffing off only when its first comma-split value is 'nosniff'
+// (Fetch 'determine nosniff'), so 'foo, nosniff' is ignored by browsers.
+export function nosniffEnabled(v) {
+  return String(v ?? '').split(',')[0].trim().toLowerCase() === 'nosniff';
+}
+
+// Does the CSP still let injected inline scripts run? A directive blocks them when it lacks 'unsafe-inline',
+// or has a nonce/hash or 'strict-dynamic' (which make browsers ignore 'unsafe-inline'). Inline <script>
+// elements obey script-src-elem, else script-src, else default-src; inline event handlers (onerror=...)
+// obey script-src-attr, else script-src, else default-src (CSP3), so a policy blocks injected inline
+// script only when both chains do. Every policy is enforced, so one blocking policy is enough.
 export function cspAllowsInlineScripts(v) {
   const blocks = (policy) => {
     const dirs = policy.split(';').map((d) => d.trim().split(/\s+/)).filter((d) => d[0]);
     const find = (n) => dirs.find((d) => d[0].toLowerCase() === n);
-    const d = find('script-src') || find('default-src');
-    if (!d) return false;
-    const src = d.slice(1).map((x) => x.toLowerCase());
-    return !src.includes("'unsafe-inline'") || src.some((x) => /^'(nonce-|sha(256|384|512)-)/.test(x) || x === "'strict-dynamic'");
+    const chainBlocks = (first) => {
+      const d = find(first) || find('script-src') || find('default-src');
+      if (!d) return false;
+      const src = d.slice(1).map((x) => x.toLowerCase());
+      return !src.includes("'unsafe-inline'") || src.some((x) => /^'(nonce-|sha(256|384|512)-)/.test(x) || x === "'strict-dynamic'");
+    };
+    return chainBlocks('script-src-elem') && chainBlocks('script-src-attr');
   };
   return !String(v || '').split(',').some(blocks);
 }
 
-// Clickjacking protection: X-Frame-Options DENY or SAMEORIGIN (browsers ignore ALLOW-FROM and anything
-// else), or a CSP frame-ancestors directive that is not a bare wildcard.
-// When CSP has frame-ancestors, browsers use it and ignore X-Frame-Options.
-export function framingRestricted(xfo, csp) {
-  const fa = String(csp || '').split(',').flatMap((policy) => policy.split(';'))
-    .map((d) => d.trim().match(/^frame-ancestors(?:\s+(.*))?$/i)).filter(Boolean);
-  if (fa.length) return fa.some((m) => (m[1] || '').trim().split(/\s+/).every((src) => src !== '*'));
-  return /^\s*(deny|sameorigin)\s*(,|$)/i.test(String(xfo || ''));
+// Does the CSP let an injected <script src> load from any site? It does when the effective directive
+// (script-src-elem, else script-src, else default-src) holds a wildcard: *, a bare http:/https:/data:
+// scheme or http(s)://*. 'strict-dynamic' makes browsers ignore host and scheme sources, so it does not.
+// Every policy is enforced, so one policy without such a wildcard is enough.
+export function cspAllowsAnyScriptHost(v) {
+  const wild = (x) => x === '*' || /^(https?|data):$/.test(x) || /^https?:\/\/\*(:\*)?\/?$/.test(x);
+  const blocks = (policy) => {
+    const dirs = policy.split(';').map((d) => d.trim().split(/\s+/)).filter((d) => d[0]);
+    const find = (n) => dirs.find((d) => d[0].toLowerCase() === n);
+    const d = find('script-src-elem') || find('script-src') || find('default-src');
+    if (!d) return false;
+    const src = d.slice(1).map((x) => x.toLowerCase());
+    return src.includes("'strict-dynamic'") || !src.some(wild);
+  };
+  // A policy with no script directive at all is cspRestrictsScripts' finding, not a wildcard.
+  return cspRestrictsScripts(v) && !String(v || '').split(',').some(blocks);
 }
 
-// security.txt (RFC 9116): 'ok' with a Contact line, 'expired' when its Expires date has passed,
+// Clickjacking protection: X-Frame-Options DENY or SAMEORIGIN (browsers ignore ALLOW-FROM and anything
+// else), or a CSP frame-ancestors directive that does not allow every site (*, https:, https://*).
+// When CSP has frame-ancestors, browsers use it and ignore X-Frame-Options.
+export function framingRestricted(xfo, csp) {
+  // A repeated directive in one policy is ignored (CSP3 'parse a serialized CSP'), so only the first counts.
+  const fa = String(csp || '').split(',')
+    .map((policy) => policy.split(';').map((d) => d.trim().match(/^frame-ancestors(?:\s+(.*))?$/i)).find(Boolean))
+    .filter(Boolean);
+  // A bare scheme (https:) or a scheme-wide wildcard (https://*) lets any site of that scheme frame the page.
+  const anySite = (src) => src === '*' || /^[a-z][a-z0-9+.-]*:(\/\/\*(:\*)?\/?)?$/i.test(src);
+  if (fa.length) return fa.some((m) => !(m[1] || '').trim().split(/\s+/).some(anySite));
+  // HTML 'check a navigation response's adherence to X-Frame-Options': the comma-split values form a
+  // set; several distinct values block framing when any is deny, sameorigin or allowall, else allow it.
+  if (xfo == null) return false;
+  const set = new Set(String(xfo).split(',').map((t) => t.trim().toLowerCase()));
+  if (set.size > 1) return ['deny', 'sameorigin', 'allowall'].some((t) => set.has(t));
+  return set.has('deny') || set.has('sameorigin');
+}
+
+// security.txt (RFC 9116): 'ok' with a Contact line that has a value (2.5.3: a URI is required, so an
+// empty 'Contact:' tells researchers nothing), 'expired' when its Expires date has passed,
 // 'missing' otherwise. A missing or unreadable Expires is not held against the file. An HTML page
 // (a site answering every path with its home page or a soft 404) is not a security.txt (RFC 9116 3: text/plain).
 export function securityTxtStatus(body, now = Date.now(), contentType = '') {
   const text = String(body || '');
   if (/html/i.test(String(contentType || '')) && /^\s*</.test(text)) return 'missing';
-  if (!/^contact:/im.test(text)) return 'missing';
+  if (!/^contact:[ \t]*\S/im.test(text)) return 'missing';
   const m = text.match(/^expires:[ \t]*(\S+)/im);
   const exp = m ? Date.parse(m[1]) : NaN;
   return !Number.isNaN(exp) && exp < now ? 'expired' : 'ok';
+}
+
+// A present HSTS header judged by its max-age. max-age=0 (or none readable) tells browsers to forget
+// HSTS for the site (RFC 6797 6.1.1), so it protects nothing.
+// plain: the header came on a plain-HTTP page (the HTTPS home page redirected there), and browsers
+// ignore HSTS received over HTTP (RFC 6797 8.1), so it protects nothing.
+export function hstsFinding(v, label = 'HSTS', w = 2, { plain = false } = {}) {
+  const age = hstsMaxAge(v);
+  const id = 'web.h.strict-transport-security';
+  if (plain) return finding(id, label, 'fail', 'Sent only on a plain-HTTP page, where browsers ignore it.', 'Keep the home page on HTTPS and send Strict-Transport-Security: max-age=31536000; includeSubDomains there.', w);
+  const bad = hstsInvalid(v);
+  if (bad) return finding(id, label, 'fail', `Present but invalid (${bad}), so browsers ignore it.`, 'Send one Strict-Transport-Security header: max-age=31536000; includeSubDomains, each directive once.', w);
+  if (age >= 15552000) return finding(id, label, 'pass', `Present (max-age ${Math.round(age / 86400)} days).`, null, w);
+  if (age === 0) return finding(id, label, 'fail', 'Present but max-age is 0 (or missing), which tells browsers to drop HSTS for this site.', 'Send Strict-Transport-Security: max-age=31536000; includeSubDomains.', w);
+  return finding(id, label, 'warn', `Present but max-age is only ${Math.round(age / 86400)} days.`, 'Raise max-age to at least 180 days.', w);
 }
 
 export const HEADER_CHECKS = [
@@ -222,6 +366,15 @@ export const HEADER_CHECKS = [
   ['referrer-policy', 'Referrer-Policy', 'No Referrer-Policy: current browsers send only your origin by default, but older ones send full page URLs to every site you link to.', 'Send Referrer-Policy: strict-origin-when-cross-origin.', 1],
   ['permissions-policy', 'Permissions-Policy', 'Embedded content may ask for camera, microphone or location.', 'Send a Permissions-Policy that disables features you do not use.', 0.5],
 ];
+
+// The HTTPS home page ended up on plain HTTP (a redirect from https:// to http://): visitors who typed
+// or bookmarked https are moved off encryption. Returns that finding, or null.
+export function downgradeFinding(finalUrl) {
+  let u;
+  try { u = new URL(String(finalUrl || '')); } catch { return null; }
+  if (u.protocol !== 'http:') return null;
+  return finding('web.downgrade', 'Home page stays on HTTPS', 'fail', `The HTTPS home page redirects to plain HTTP (${u.host}), so visitors are moved off encryption.`, 'Serve the home page over HTTPS and redirect http:// to https://, never the reverse.', 2);
+}
 
 export async function scanWeb(domain) {
   const out = [];
@@ -255,7 +408,10 @@ export async function scanWeb(domain) {
         : r.upgraded
         ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', `Plain HTTP redirects (${r.status}) to HTTPS.`, null, 1)
         : finding('web.redirect', 'HTTP upgrades to HTTPS', 'warn', `Plain HTTP answered ${r.status} without redirecting to HTTPS.`, 'Redirect every http:// request to https://.', 1));
-    } catch { out.push(finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', 'Port 80 did not answer (fine if HSTS preload covers you).', null, 0)); }
+    } catch (e) {
+      facts.httpReason = tlsReason(e) || readFailure(e);
+      out.push(finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', 'Port 80 did not answer (fine if HSTS preload covers you).', null, 0));
+    }
     return out;
   })([]);
 
@@ -264,8 +420,8 @@ export async function scanWeb(domain) {
   try { cert = await withTimeout(certInfo(host), 9000, 'TLS'); } catch (e) { facts.tlsError = e.message; facts.tlsReason = tlsReason(e); }
   if (!cert) {
     // Say why (refused, timed out, handshake error): a timeout can be transient, a refusal is not.
-    const why = facts.tlsReason;
-    out.push(finding('web.tls', 'HTTPS certificate', 'fail', `No HTTPS service answered on port 443${why ? ` (${why})` : ''}.`, 'Serve the site over HTTPS with a valid certificate.', 3));
+    if (NO_ANSWER.includes(facts.tlsReason)) await upgradeP; // need to know whether port 80 answered
+    out.push(noHttpsFinding(facts.tlsReason, facts.httpReason));
   } else {
     facts.tls = cert;
     const days = cert.validTo ? Math.floor((Date.parse(cert.validTo) - Date.now()) / 86400000) : null;
@@ -292,17 +448,13 @@ export async function scanWeb(domain) {
         facts.finalHost = finalHost;
         out.push(finding('web.final', 'Home page location', 'info', `The home page redirects to ${finalHost}, so the header checks below describe that site.`, null, 0));
       }
+      const downgrade = downgradeFinding(r.finalUrl);
+      if (downgrade) out.push(downgrade);
       facts.server = h.get('server') || null;
       facts.poweredBy = h.get('x-powered-by') || null;
       for (const [name, label, risk, fix, w] of HEADER_CHECKS) {
         const v = h.get(name);
-        if (name === 'strict-transport-security' && v) {
-          const age = hstsMaxAge(v);
-          out.push(age >= 15552000
-            ? finding(`web.h.${name}`, label, 'pass', `Present (max-age ${Math.round(age / 86400)} days).`, null, w)
-            : finding(`web.h.${name}`, label, 'warn', `Present but max-age is only ${Math.round(age / 86400)} days.`, 'Raise max-age to at least 180 days.', w));
-          continue;
-        }
+        if (name === 'strict-transport-security' && v) { out.push(hstsFinding(v, label, w, { plain: Boolean(downgrade) })); continue; }
         if (name === 'content-security-policy' && !v && h.get('content-security-policy-report-only')) {
           out.push(finding(`web.h.${name}`, label, 'warn', 'CSP is report-only, so nothing is blocked yet.', 'Enforce the policy once reports are clean.', w));
           continue;
@@ -315,8 +467,20 @@ export async function scanWeb(domain) {
           out.push(finding(`web.h.${name}`, label, 'warn', "The CSP allows 'unsafe-inline' scripts without a nonce or hash, so injected inline scripts still run.", "Replace 'unsafe-inline' in script-src with nonces or hashes.", w));
           continue;
         }
-        if (name === 'x-content-type-options' && v && !/(^|,)\s*nosniff\s*(,|$)/i.test(v)) {
+        if (name === 'content-security-policy' && v && cspAllowsAnyScriptHost(v)) {
+          out.push(finding(`web.h.${name}`, label, 'warn', 'The CSP lets scripts load from any site (a wildcard such as *, https: or data: in script-src or default-src), so an injected script tag still runs.', "List the script hosts you use instead of a wildcard, e.g. script-src 'self' https://cdn.example.com.", w));
+          continue;
+        }
+        if (name === 'x-content-type-options' && v && !nosniffEnabled(v)) {
           out.push(finding(`web.h.${name}`, label, 'warn', `X-Content-Type-Options is "${v.slice(0, 40)}", which browsers ignore; only "nosniff" is recognised.`, fix, w));
+          continue;
+        }
+        if (name === 'referrer-policy' && v && !referrerPolicyRecognised(v)) {
+          out.push(finding(`web.h.${name}`, label, 'warn', `Referrer-Policy is "${v.slice(0, 40)}", which browsers ignore because it names no known policy. ${risk}`, fix, w));
+          continue;
+        }
+        if (name === 'permissions-policy' && v && !permissionsPolicyParses(v)) {
+          out.push(finding(`web.h.${name}`, label, 'warn', `Permissions-Policy is "${v.slice(0, 40)}", which browsers ignore because it is not valid syntax (the old Feature-Policy form "camera 'none'" does not work here). ${risk}`, 'Write it as a list of feature=(allowlist), e.g. camera=(), microphone=(), geolocation=().', w));
           continue;
         }
         if (name === 'referrer-policy' && v && referrerPolicyLeaks(v)) {

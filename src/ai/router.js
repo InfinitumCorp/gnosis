@@ -27,6 +27,15 @@ export function activeProviders(env = process.env, read) {
   return all.map((p, i) => [p, i]).sort((a, b) => a[0].priority - b[0].priority || a[1] - b[1]).map((x) => x[0]);
 }
 
+// How long to bench a model after a failed call. Retry-After is in seconds and is bounded to 24 h, as for
+// Google: a bogus or hostile value (or an HTTP date, which reads as NaN) must not bench a model for weeks.
+export function coolMs(status, text = '', retryAfter = null) {
+  if (status === 429 && /limit:\s*0\b|check your plan and billing|insufficient_quota/i.test(text)) return COOL_ZERO_QUOTA;
+  if (status >= 500) return COOL_BUSY;
+  const ra = Math.min(Math.max(Number(retryAfter) || 0, 0), COOL_ZERO_QUOTA / 1000);
+  return ra ? ra * 1000 : status === 429 ? 60000 : 300000;
+}
+
 async function modelsFor(p, tier, key, fetchImpl) {
   const want = p[tier];
   if (Array.isArray(want)) return want;
@@ -44,7 +53,9 @@ async function modelsFor(p, tier, key, fetchImpl) {
 async function tryProvider(p, messages, { tier, env, fetchImpl, timeoutMs, extra }) {
   if (p.kind === 'gemini') {
     const key = p.apiKeyEnv ? env[p.apiKeyEnv] : null;
-    return googleChat(messages, { tier, env: key ? { ...env, GEMINI_API_KEY: key } : env, fetchImpl, timeoutMs, ...extra });
+    // A configured smart/fast list is honoured for Gemini too ("auto" keeps Google's own ranking).
+    const fixed = Array.isArray(p[tier]) ? { models: p[tier] } : {};
+    return googleChat(messages, { tier, env: key ? { ...env, GEMINI_API_KEY: key } : env, fetchImpl, timeoutMs, ...extra, ...fixed });
   }
   const key = p.apiKeyEnv ? String(env[p.apiKeyEnv] || '').trim() : '';
   const list = (await modelsFor(p, tier, key, fetchImpl)).filter((m) => (st.cool.get(`${p.name}/${m}`) || 0) <= Date.now());
@@ -58,9 +69,7 @@ async function tryProvider(p, messages, { tier, env, fetchImpl, timeoutMs, extra
       if (!r.ok) {
         const text = await r.text().catch(() => '');
         if (![429, 403, 404, 408].includes(r.status) && r.status < 500 && !/RESOURCE_EXHAUSTED|overloaded/i.test(text)) throw Object.assign(new Error(`${p.name}: HTTP ${r.status}`), { code: 'FATAL' });
-        const ra = Number(r.headers?.get?.('retry-after')) || 0;
-        const zero = r.status === 429 && /limit:\s*0\b|check your plan and billing|insufficient_quota/i.test(text);
-        st.cool.set(id, Date.now() + (zero ? COOL_ZERO_QUOTA : r.status >= 500 ? COOL_BUSY : ra ? ra * 1000 : r.status === 429 ? 60000 : 300000));
+        st.cool.set(id, Date.now() + coolMs(r.status, text, r.headers?.get?.('retry-after')));
         last = new Error(`${p.name}: HTTP ${r.status}`); continue;
       }
       const out = parseResponse(p, await r.json());

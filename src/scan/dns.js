@@ -39,8 +39,12 @@ export async function domainExists(domain, lookup = tryDns) {
 // Which authorities a CAA set allows. Only `issue` restricts ordinary certificates (RFC 8659 4.2-4.3):
 // `issuewild` alone limits wildcard certificates and leaves every other name open, and iodef restricts
 // nothing. issuers=[] with restricts=true means issuance is forbidden (issue ";"). wildOnly marks a set
-// that has issuewild but no issue.
+// that has issuewild but no issue. A critical property whose tag a CA does not know forbids every CA from
+// issuing (RFC 8659 4.1), so it locks issuance; criticalTag names it.
+const KNOWN_CAA_TAGS = new Set(['issue', 'issuewild', 'iodef', 'issuemail', 'issuevmc', 'contactemail', 'contactphone']);
 export function caaPolicy(answers) {
+  const crit = answers.find((r) => r.critical && !KNOWN_CAA_TAGS.has(r.tag));
+  if (crit) return { restricts: true, issuers: [], wildOnly: false, criticalTag: crit.tag || '(unreadable)' };
   const issue = answers.filter((r) => r.tag === 'issue');
   const issuers = [...new Set(issue.map((r) => String(r.value).split(';')[0].trim().toLowerCase()).filter(Boolean))].sort(); // CA names are case-insensitive; sorted so the report does not change with answer order
   return { restricts: issue.length > 0, issuers, wildOnly: !issue.length && answers.some((r) => r.tag === 'issuewild') };
@@ -67,16 +71,22 @@ export async function scanDns(domain, lookup = tryDns) {
     aaaa.answers.length ? 'The apex domain publishes IPv6 addresses.' : 'No IPv6 address published. Not a risk, but modern networks prefer it.', null, 0));
 
   if (!ns) out.push(unknown('dns.ns', 'Redundant name servers'));
+  // Every registered zone has NS records, so an empty answer all the way up to the TLD means the resolver
+  // asked from here dropped or filtered NS queries (seen with captive and ISP resolvers when DNS-over-HTTPS
+  // is blocked), not that the domain runs on zero name servers: reported as unchecked, never as a warn.
+  else if (!ns.answers.length) out.push(finding('dns.ns', 'Redundant name servers', 'info', 'No name servers were returned for this domain or its parent zones, which real DNS always has, so this could not be checked from here right now.', null, 0));
   else out.push(ns.answers.length >= 2
     ? finding('dns.ns', 'Redundant name servers', 'pass', `${ns.answers.length} name servers${ns.at && ns.at !== domain ? ` (zone ${ns.at})` : ''}: ${[...ns.answers].sort().slice(0, 4).join(', ')}${ns.answers.length > 4 ? ', …' : '.'}`, null, 1)
     : finding('dns.ns', 'Redundant name servers', 'warn', `Only ${ns.answers.length} name server found.`, 'Use at least two name servers on separate networks.', 1));
 
   if (!caa) out.push(unknown('dns.caa', 'Certificate issuance locked (CAA)'));
   else {
-    const { restricts, issuers, wildOnly } = caaPolicy(caa.answers);
+    const { restricts, issuers, wildOnly, criticalTag } = caaPolicy(caa.answers);
     const where = caa.at && caa.at !== domain ? ` (inherited from ${caa.at})` : '';
     out.push(caa.answers.length && restricts
-      ? finding('dns.caa', 'Certificate issuance locked (CAA)', 'pass', issuers.length
+      ? finding('dns.caa', 'Certificate issuance locked (CAA)', 'pass', criticalTag
+        ? `No certificate authority may issue certificates${where}: the critical CAA property '${criticalTag}' is unknown to certificate authorities, so they must refuse (RFC 8659 4.1). Remove the critical flag if you still need certificates.`
+        : issuers.length
         ? `Only these authorities may issue certificates${where}: ${issuers.join(', ')}.`
         : `No certificate authority may issue certificates${where}.`, null, 1)
       : wildOnly

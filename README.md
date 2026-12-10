@@ -18,30 +18,42 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
   `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
   signed by another key, or a link that could not be read (truncated or garbled).
+  `/api/seal` answers 409 for a scan that graded nothing (every check unreachable, overall grade `–`).
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
+  IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
 
 ## Data sources (what a scan contacts)
 - DNS: Cloudflare and Google DNS-over-HTTPS, then the system resolver. Subdomains inherit CAA, NS and
   DMARC from their parent zone when they publish none of their own.
 - The scanned site itself: TLS on 443, `http://` (redirect check), the home page headers and
   `/.well-known/security.txt` (on `www.<domain>` when the bare name has no address). TLS 1.0/1.1-only
-  servers are detected (a version-mismatch handshake is retried with legacy versions). Every hop is checked against private address space (SSRF guard); the TLS
+  servers are detected (a version-mismatch handshake is retried with legacy versions). Every hop is checked against private address space and the other non-global IANA special-purpose ranges, including IPv6 ones that carry an IPv4 address (mapped, SIIT, NAT64, 6to4) (SSRF guard); the TLS
   connection and every website request re-check the address they dial (DNS-rebinding guard). Headers count only when they protect: CSP needs
-  `default-src` or `script-src` without a bare `'unsafe-inline'` (a nonce, hash or `'strict-dynamic'` is fine), `X-Content-Type-Options` must be `nosniff`, `Referrer-Policy` must not be `unsafe-url` or `no-referrer-when-downgrade`, framing needs
-  `X-Frame-Options: DENY|SAMEORIGIN` or a non-wildcard CSP `frame-ancestors` (which wins over XFO).
-  CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only).
-  `security.txt` counts only with a `Contact:` line; an HTML page at that path (soft 404) does not.
+  `default-src` or `script-src` without a bare `'unsafe-inline'` (a nonce, hash or `'strict-dynamic'` is fine; `script-src-elem` and `script-src-attr`, which inline event handlers follow, are each checked) and without a wildcard script source (`*`, `https:`, `data:`), `X-Content-Type-Options` must be `nosniff` (only its first value counts), `Permissions-Policy` must be valid structured-field syntax such as `camera=()` (the old Feature-Policy form is ignored), `Referrer-Policy` must name a known policy (else browsers ignore it) that is not `unsafe-url` or `no-referrer-when-downgrade`, framing needs
+  `X-Frame-Options: DENY|SAMEORIGIN` (several distinct values block framing when any is DENY, SAMEORIGIN or ALLOWALL, per the HTML spec) or a non-wildcard CSP `frame-ancestors` (which wins over XFO; only the first `frame-ancestors` of a policy counts, as browsers ignore a repeat).
+  CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only); a critical-flagged property with a tag CAs do not know forbids all issuance (RFC 8659 4.1) and is reported as such.
+  `security.txt` counts only with a `Contact:` line that has a value (an empty `Contact:` names nobody, RFC 9116 2.5.3); an HTML page at that path (soft 404) does not.
   When the home page redirects to another site, an info finding names it (the headers are that site's).
+  When `https://` redirects to a plain `http://` page, that downgrade is a fail, and HSTS sent there is
+  graded a fail too (browsers ignore HSTS over HTTP, RFC 6797 8.1).
+  An HSTS header with a repeated directive (`max-age=31536000; max-age=0`) is invalid and ignored by
+  browsers (RFC 6797 6.1), so it is a fail too. Only the first of several HSTS headers is read, and a
+  max-age that is not all digits (`max-age=31536000abc`) counts as missing.
   A home page or security.txt answering 403/429/5xx (bot protection, rate limit, outage) is reported as
   unreadable, not scored. An untrusted certificate is reported with its reason in plain words (expired,
   does not cover the hostname, missing intermediate, self-signed).
-- Mail: when `_mta-sts` is published and the domain has MX hosts, the policy at
+- Mail: an SPF record (or its redirect target) repeating `redirect=` or `exp=` is a permanent error for receivers
+  (RFC 7208 6), so it is a fail.
+  An `_mta-sts` record without a valid `id=` (1-32 letters or digits) is a warning, as senders ignore it.
+  When a valid `_mta-sts` is published and the domain has MX hosts, the policy at
   `https://mta-sts.<domain>/.well-known/mta-sts.txt` is fetched the way a sending server does (valid
   certificate, no redirects, HTTP 200). Only `mode: enforce` covering every MX passes; `testing`, `none`, or an
-  unreadable policy is a warning. A DMARC record without a valid `p=` is a fail; a `rua=` that is a bare
+  unreadable policy is a warning; a policy missing a required field (`max_age` as an integer up to 31557600, or
+  an `mx:` line outside `mode: none`, RFC 8461 3.2) counts as unreadable, as senders discard it. A DMARC record without a valid `p=`, or with an `sp=` that is not none/quarantine/reject (receivers then act as `p=none`, RFC 7489 6.6.3), or repeating any tag (`p=none; p=reject` voids the record, RFC 6376 3.2), is a fail; a `rua=` that is a bare
   address rather than a `mailto:` URI is a warning (receivers send no reports to it).
 - AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
+- DNS TXT data in presentation form (Cloudflare DoH) is unescaped per RFC 1035 5.1: `\DDD` decimal bytes are rebuilt and read as UTF-8, `\X` is `X`.
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
 - Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage" or a silently missing check; a query GDELT refuses is reported as such, not as a timeout). AI summary: the configured LLM providers (below).
 - `GNOSIS_OFFLINE=1` skips CT, GDELT and AI and uses only the system resolver for DNS.
@@ -56,8 +68,8 @@ When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-lang
 - Code: `src/ai/google.js` (provider/router), `src/ai/summary.js`.
 
 ## Add any LLM (by configuration only)
-Set `AI_PROVIDERS_JSON` (or point `AI_PROVIDERS_FILE` at a JSON file) to an array of providers. No code change needed. Fields: `name`, `kind` (`openai` = any OpenAI-compatible server, `anthropic` = Messages API, `gemini` = the Google provider), `baseUrl`, `apiKeyEnv` (the NAME of the env var holding the key), `smart` / `fast` (list tried in order, or `"auto"` to discover via `GET /models`), `priority` (Google is 10; lower runs first; default 50), optional `headers` (no secrets) and `enabled`.
-Keys are never stored in the JSON: an entry with a literal key, a credential-named header (`Authorization`, `Cookie`, anything with key, token, secret or password in its name), or credentials in the URL is rejected, and a bad entry is skipped with one warning. Failover and cool-downs match the Google provider (429/5xx/timeout moves on; zero-quota cools 24 h). `AI_PROVIDER_ORDER=google,mistral` overrides priority. If every provider fails, the scan is returned unchanged.
+Set `AI_PROVIDERS_JSON` (or point `AI_PROVIDERS_FILE` at a JSON file) to an array of providers. No code change needed. Fields: `name`, `kind` (`openai` = any OpenAI-compatible server, `anthropic` = Messages API, `gemini` = the Google provider), `baseUrl`, `apiKeyEnv` (the NAME of the env var holding the key), `smart` / `fast` (list tried in order, also for `gemini` entries, or `"auto"` to discover via `GET /models` / Google's own ranking), `priority` (Google is 10; lower runs first; default 50), optional `headers` (no secrets) and `enabled`.
+Keys are never stored in the JSON: an entry with a literal key, a credential-named header (`Authorization`, `Cookie`, anything with key, token, secret or password in its name), a header value that is plainly a key (`Bearer ...`, `sk-...`, `AIza...`), or credentials in the URL is rejected, and a bad entry is skipped with one warning. Failover and cool-downs match the Google provider (429/5xx/timeout moves on; zero-quota cools 24 h). `AI_PROVIDER_ORDER=google,mistral` overrides priority. If every provider fails, the scan is returned unchanged.
 
 ```json
 [

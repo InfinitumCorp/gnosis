@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, refund, scanLimit, _sizesForTests } from '../server.js';
+import { handle, allow, refund, scanLimit, rateKey, publicOrigin, sealable, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -104,6 +104,11 @@ test('hstsMaxAge accepts quoted values and spacing (RFC 6797)', async () => {
   assert.equal(hstsMaxAge('includeSubDomains; Max-Age = 600'), 600);
   assert.equal(hstsMaxAge('preload'), 0);
   assert.equal(hstsMaxAge(null), 0);
+  assert.equal(hstsMaxAge('includeSubDomains, max-age=31536000'), 0, 'only the first header counts (RFC 6797 8.1)');
+  assert.equal(hstsMaxAge('max-age=600, max-age=31536000'), 600);
+  assert.equal(hstsMaxAge('max-age=31536000abc'), 0, 'not delta-seconds');
+  assert.equal(hstsMaxAge('max-age="600'), 0, 'unterminated quote');
+  assert.equal(hstsMaxAge('max-age=31536000 ; preload'), 31536000);
 });
 
 test('securityTxtStatus needs Contact and flags a past Expires (RFC 9116)', async () => {
@@ -115,6 +120,8 @@ test('securityTxtStatus needs Contact and flags a past Expires (RFC 9116)', asyn
   assert.equal(securityTxtStatus('Contact: x\nExpires: soon\n', now), 'ok', 'unparseable Expires ignored');
   assert.equal(securityTxtStatus('<html>hello</html>', now), 'missing');
   assert.equal(securityTxtStatus(null, now), 'missing');
+  assert.equal(securityTxtStatus('Contact:\nExpires: 2027-06-01T00:00:00.000Z\n', now), 'missing', 'empty Contact names nobody');
+  assert.equal(securityTxtStatus('Contact:   \r\nContact: mailto:s@x.com\n', now), 'ok', 'a later Contact with a value counts');
   const soft404 = '<!doctype html>\n<html><body>\nContact: our sales team\n</body></html>';
   assert.equal(securityTxtStatus(soft404, now, 'text/html; charset=utf-8'), 'missing', 'HTML page with a Contact line is not a security.txt');
   assert.equal(securityTxtStatus('Contact: mailto:s@x.com\n', now, 'text/html'), 'ok', 'plain file mislabeled as HTML still counts');
@@ -175,4 +182,32 @@ test('GNOSIS_SCANS_PER_HOUR: malformed values fall back to 12 instead of disabli
   assert.equal(scanLimit('2.5'), 12);
   assert.equal(scanLimit('30'), 30);
   assert.equal(scanLimit('0'), 0);
+});
+
+test('rate-limit buckets: IPv6 per /64, IPv4-mapped as IPv4, everything else unchanged', () => {
+  assert.equal(rateKey('2001:db8:1:2:aaaa::1'), '2001:db8:1:2::/64');
+  assert.equal(rateKey('2001:DB8:1:2:ffff:ffff:ffff:ffff'), rateKey('2001:db8:1:2::9'));
+  assert.notEqual(rateKey('2001:db8:1:3::1'), rateKey('2001:db8:1:2::1'));
+  assert.equal(rateKey('::ffff:203.0.113.7'), '203.0.113.7');
+  assert.equal(rateKey('203.0.113.7'), '203.0.113.7');
+  assert.equal(rateKey(''), '');
+  assert.equal(rateKey('not-an-ip'), 'not-an-ip');
+});
+
+test('publicOrigin: seal links never get a double slash; junk falls back to localhost', () => {
+  assert.equal(publicOrigin('https://gnosis.example/', 8787), 'https://gnosis.example');
+  assert.equal(publicOrigin('https://gnosis.example//', 8787), 'https://gnosis.example');
+  assert.equal(publicOrigin('https://example.net/gnosis/?x=1#y', 8787), 'https://example.net/gnosis');
+  assert.equal(publicOrigin('HTTPS://Gnosis.Example:8443', 8787), 'https://gnosis.example:8443');
+  assert.equal(publicOrigin('', 9000), 'http://localhost:9000');
+  assert.equal(publicOrigin('gnosis.example', 8787), 'http://localhost:8787');
+  assert.equal(publicOrigin('javascript:alert(1)', 8787), 'http://localhost:8787');
+});
+
+test('sealable: no seal for a scan that graded nothing (overall score null)', () => {
+  assert.equal(sealable({ overall: { score: 72, grade: 'C' } }), true);
+  assert.equal(sealable({ overall: { score: 0, grade: 'F' } }), true);
+  assert.equal(sealable({ overall: { score: null, grade: '–' } }), false);
+  assert.equal(sealable({}), false);
+  assert.equal(sealable(null), false);
 });
