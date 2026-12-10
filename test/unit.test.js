@@ -47,6 +47,11 @@ test('an SPF range covering much of the internet is not a pass, whatever the all
   assert.equal(spfVerdict('v=spf1 +ip4:0.0.0.0/1 ip4:128.0.0.0/1 -all'), 'wide');
   assert.equal(spfVerdict('v=spf1 ip6:::/0 ~all'), 'wide');
   assert.equal(spfWideRange('v=spf1 mx ip4:0.0.0.0/1 -all'), 'ip4:0.0.0.0/1');
+  // a / mx with a prefix length match whole ranges around the domain's own addresses (RFC 7208 5.3-5.4).
+  assert.equal(spfWideRange('v=spf1 a/0 -all'), 'a/0');
+  assert.equal(spfWideRange('v=spf1 mx:mail.example.org/24//0 -all'), 'mx:mail.example.org/24//0');
+  assert.equal(spfWideRange('v=spf1 +A:x.example.org/4 -all'), '+A:x.example.org/4');
+  for (const r of ['v=spf1 a mx -all', 'v=spf1 a/24 mx//64 -all', 'v=spf1 mx:mail.example.org/16 -all', 'v=spf1 ~a/0 -all', 'v=spf1 -all a/0']) assert.equal(spfWideRange(r), null, r);
   // Real allocations, non-pass qualifiers and terms after all are left alone.
   for (const r of ['v=spf1 ip4:17.0.0.0/8 -all', 'v=spf1 ip4:192.0.2.1 -all', 'v=spf1 ip6:2001:db8::/32 -all', 'v=spf1 -ip4:0.0.0.0/0 -all', 'v=spf1 -all ip4:0.0.0.0/0']) {
     assert.equal(spfWideRange(r), null, r);

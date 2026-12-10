@@ -25,7 +25,7 @@ export function dmarcPct(v) {
 // "v=spf10" are not SPF and receivers ignore them.
 export const isSpfRecord = (r) => /^v=spf1(\s|$)/i.test(String(r));
 
-// A pass-qualified ip4/ip6 range wider than any single network holds (shorter than /8 for IPv4, /12 for
+// A pass-qualified ip4/ip6 (or a/mx prefix) range wider than any single network holds (shorter than /8 for IPv4, /12 for
 // IPv6, e.g. ip4:0.0.0.0/0 or the ip4:0.0.0.0/1 + ip4:128.0.0.0/1 pair) lets nearly any server pass SPF,
 // whatever the final all says. Returns the first such term before the all mechanism, or null.
 export function spfWideRange(spf) {
@@ -34,6 +34,10 @@ export function spfWideRange(spf) {
     if (/^[+\-~?]?all$/i.test(t)) break;
     const m = t.match(/^\+?(ip4|ip6):[^/]+\/(\d+)$/i);
     if (m && Number(m[2]) < (m[1].toLowerCase() === 'ip4' ? 8 : 12)) return t;
+    // a and mx take the same prefix lengths (RFC 7208 5.3-5.4, dual-cidr-length): 'a/0' matches every
+    // IPv4 address, 'mx//0' every IPv6 one, whatever the domain's own addresses are.
+    const d = t.match(/^\+?(?:a|mx)(?::[^/]*)?(?:\/(\d+))?(?:\/\/(\d+))?$/i);
+    if (d && ((d[1] !== undefined && Number(d[1]) < 8) || (d[2] !== undefined && Number(d[2]) < 12))) return t;
   }
   return null;
 }
