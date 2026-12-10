@@ -765,6 +765,22 @@ test('hstsFinding: max-age=0 switches HSTS off (fail), short is warn, 180+ days 
   assert.equal(hstsFinding('max-age=0').id, 'web.h.strict-transport-security');
 });
 
+test('HTTPS home page redirecting to plain HTTP: a downgrade fail, and HSTS seen there is ignored (RFC 6797 8.1)', async () => {
+  const { downgradeFinding, hstsFinding } = await import('../src/scan/web.js');
+  const d = downgradeFinding('http://www.acme.com/home');
+  assert.equal(d.id, 'web.downgrade');
+  assert.equal(d.status, 'fail');
+  assert.match(d.detail, /plain HTTP \(www\.acme\.com\)/);
+  assert.equal(downgradeFinding('https://www.acme.com/'), null);
+  assert.equal(downgradeFinding(undefined), null);
+  assert.equal(downgradeFinding('not a url'), null);
+  const h = hstsFinding('max-age=31536000; includeSubDomains', 'HSTS', 2, { plain: true });
+  assert.equal(h.status, 'fail');
+  assert.equal(h.id, 'web.h.strict-transport-security');
+  assert.match(h.detail, /browsers ignore it/);
+  assert.equal(hstsFinding('max-age=31536000', 'HSTS', 2, { plain: false }).status, 'pass');
+});
+
 test('summarizeCt: wildcard means a certificate for exactly *.domain (any case), not *.domain.au', async () => {
   const { summarizeCt } = await import('../src/scan/ct.js');
   assert.equal(summarizeCt([{ name_value: 'www.acme.com\n*.acme.com.au' }], 'acme.com').wildcard, false);

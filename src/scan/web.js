@@ -232,9 +232,12 @@ export function securityTxtStatus(body, now = Date.now(), contentType = '') {
 
 // A present HSTS header judged by its max-age. max-age=0 (or none readable) tells browsers to forget
 // HSTS for the site (RFC 6797 6.1.1), so it protects nothing.
-export function hstsFinding(v, label = 'HSTS', w = 2) {
+// plain: the header came on a plain-HTTP page (the HTTPS home page redirected there), and browsers
+// ignore HSTS received over HTTP (RFC 6797 8.1), so it protects nothing.
+export function hstsFinding(v, label = 'HSTS', w = 2, { plain = false } = {}) {
   const age = hstsMaxAge(v);
   const id = 'web.h.strict-transport-security';
+  if (plain) return finding(id, label, 'fail', 'Sent only on a plain-HTTP page, where browsers ignore it.', 'Keep the home page on HTTPS and send Strict-Transport-Security: max-age=31536000; includeSubDomains there.', w);
   if (age >= 15552000) return finding(id, label, 'pass', `Present (max-age ${Math.round(age / 86400)} days).`, null, w);
   if (age === 0) return finding(id, label, 'fail', 'Present but max-age is 0 (or missing), which tells browsers to drop HSTS for this site.', 'Send Strict-Transport-Security: max-age=31536000; includeSubDomains.', w);
   return finding(id, label, 'warn', `Present but max-age is only ${Math.round(age / 86400)} days.`, 'Raise max-age to at least 180 days.', w);
@@ -247,6 +250,15 @@ export const HEADER_CHECKS = [
   ['referrer-policy', 'Referrer-Policy', 'No Referrer-Policy: current browsers send only your origin by default, but older ones send full page URLs to every site you link to.', 'Send Referrer-Policy: strict-origin-when-cross-origin.', 1],
   ['permissions-policy', 'Permissions-Policy', 'Embedded content may ask for camera, microphone or location.', 'Send a Permissions-Policy that disables features you do not use.', 0.5],
 ];
+
+// The HTTPS home page ended up on plain HTTP (a redirect from https:// to http://): visitors who typed
+// or bookmarked https are moved off encryption. Returns that finding, or null.
+export function downgradeFinding(finalUrl) {
+  let u;
+  try { u = new URL(String(finalUrl || '')); } catch { return null; }
+  if (u.protocol !== 'http:') return null;
+  return finding('web.downgrade', 'Home page stays on HTTPS', 'fail', `The HTTPS home page redirects to plain HTTP (${u.host}), so visitors are moved off encryption.`, 'Serve the home page over HTTPS and redirect http:// to https://, never the reverse.', 2);
+}
 
 export async function scanWeb(domain) {
   const out = [];
@@ -320,11 +332,13 @@ export async function scanWeb(domain) {
         facts.finalHost = finalHost;
         out.push(finding('web.final', 'Home page location', 'info', `The home page redirects to ${finalHost}, so the header checks below describe that site.`, null, 0));
       }
+      const downgrade = downgradeFinding(r.finalUrl);
+      if (downgrade) out.push(downgrade);
       facts.server = h.get('server') || null;
       facts.poweredBy = h.get('x-powered-by') || null;
       for (const [name, label, risk, fix, w] of HEADER_CHECKS) {
         const v = h.get(name);
-        if (name === 'strict-transport-security' && v) { out.push(hstsFinding(v, label, w)); continue; }
+        if (name === 'strict-transport-security' && v) { out.push(hstsFinding(v, label, w, { plain: Boolean(downgrade) })); continue; }
         if (name === 'content-security-policy' && !v && h.get('content-security-policy-report-only')) {
           out.push(finding(`web.h.${name}`, label, 'warn', 'CSP is report-only, so nothing is blocked yet.', 'Enforce the policy once reports are clean.', w));
           continue;

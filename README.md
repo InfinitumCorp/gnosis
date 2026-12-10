@@ -35,6 +35,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only).
   `security.txt` counts only with a `Contact:` line; an HTML page at that path (soft 404) does not.
   When the home page redirects to another site, an info finding names it (the headers are that site's).
+  When `https://` redirects to a plain `http://` page, that downgrade is a fail, and HSTS sent there is
+  graded a fail too (browsers ignore HSTS over HTTP, RFC 6797 8.1).
   A home page or security.txt answering 403/429/5xx (bot protection, rate limit, outage) is reported as
   unreadable, not scored. An untrusted certificate is reported with its reason in plain words (expired,
   does not cover the hostname, missing intermediate, self-signed).
