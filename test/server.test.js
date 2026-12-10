@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, refund, scanLimit, _sizesForTests } from '../server.js';
+import { handle, allow, refund, scanLimit, rateKey, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -175,4 +175,14 @@ test('GNOSIS_SCANS_PER_HOUR: malformed values fall back to 12 instead of disabli
   assert.equal(scanLimit('2.5'), 12);
   assert.equal(scanLimit('30'), 30);
   assert.equal(scanLimit('0'), 0);
+});
+
+test('rate-limit buckets: IPv6 per /64, IPv4-mapped as IPv4, everything else unchanged', () => {
+  assert.equal(rateKey('2001:db8:1:2:aaaa::1'), '2001:db8:1:2::/64');
+  assert.equal(rateKey('2001:DB8:1:2:ffff:ffff:ffff:ffff'), rateKey('2001:db8:1:2::9'));
+  assert.notEqual(rateKey('2001:db8:1:3::1'), rateKey('2001:db8:1:2::1'));
+  assert.equal(rateKey('::ffff:203.0.113.7'), '203.0.113.7');
+  assert.equal(rateKey('203.0.113.7'), '203.0.113.7');
+  assert.equal(rateKey(''), '');
+  assert.equal(rateKey('not-an-ip'), 'not-an-ip');
 });

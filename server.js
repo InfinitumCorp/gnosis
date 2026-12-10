@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runScan } from './src/scan/index.js';
-import { normalizeDomain } from './src/scan/util.js';
+import net from 'node:net';
+import { normalizeDomain, ipv6Groups, embeddedV4 } from './src/scan/util.js';
 import { issueSeal, verifySeal, encodeSeal, decodeSeal, sealKeys } from './src/seal.js';
 import { badgeSvg } from './src/badge.js';
 import { currentEdition, inScope, publicConfig } from './src/edition.js';
@@ -78,6 +79,18 @@ export function allow(ip, limit = scanLimit(), now = Date.now()) {
   const list = (hits.get(ip) || []).filter((t) => now - t < 3600000);
   if (list.length >= limit) { hits.set(ip, list); return false; }
   list.push(now); hits.set(ip, list); return true;
+}
+
+// The rate-limit bucket for a client address. One IPv6 subscriber or cloud VM is handed a whole /64, so
+// counting single IPv6 addresses would let one client rotate through endless free scans: IPv6 is counted
+// per /64, and an IPv4-mapped address (::ffff:1.2.3.4, as a dual-stack socket reports it) as its IPv4.
+export function rateKey(ip) {
+  const s = String(ip || '');
+  if (!net.isIPv6(s)) return s;
+  const g = ipv6Groups(s);
+  if (!g) return s;
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return embeddedV4(g, 6);
+  return `${g.slice(0, 4).map((x) => x.toString(16)).join(':')}::/64`;
 }
 
 // Give back the newest slot (a scan refused as bad input, e.g. a domain with no DNS records, is not a scan).
@@ -171,7 +184,7 @@ export async function handle(req, res) {
         if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.cached', domain, sub: who?.sub || null, ip: clientIp(req) });
         return send(res, 200, { ...hit.scan, cached: true });
       }
-      const ip = clientIp(req);
+      const ip = rateKey(clientIp(req));
       if (!allow(ip)) return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' });
       // Identical scans already running are shared rather than started again (each one queues GDELT calls).
       let job = inflight.get(key);

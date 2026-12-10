@@ -20,6 +20,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   signed by another key, or a link that could not be read (truncated or garbled).
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
+  IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
 
 ## Data sources (what a scan contacts)
 - DNS: Cloudflare and Google DNS-over-HTTPS, then the system resolver. Subdomains inherit CAA, NS and

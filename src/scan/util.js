@@ -30,7 +30,7 @@ export function normalizeDomain(input) {
   return s;
 }
 
-function ipv6Groups(ip) {
+export function ipv6Groups(ip) {
   let s = String(ip).toLowerCase().replace(/%.*$/, '');
   const dotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
   if (dotted) {
@@ -48,7 +48,7 @@ function ipv6Groups(ip) {
   if (raw.length !== 8 || raw.some((h) => !/^[0-9a-f]{1,4}$/.test(h))) return null;
   return raw.map((h) => parseInt(h, 16));
 }
-const embeddedV4 = (g, i) => `${g[i] >> 8}.${g[i] & 255}.${g[i + 1] >> 8}.${g[i + 1] & 255}`;
+export const embeddedV4 = (g, i) => `${g[i] >> 8}.${g[i] & 255}.${g[i + 1] >> 8}.${g[i + 1] & 255}`;
 
 // Private, loopback, link-local, CGNAT, multicast and reserved ranges are never fetched (SSRF guard).
 // IPv4-mapped, NAT64 and 6to4 are judged by the IPv4 address they carry, in dotted or hex form.
