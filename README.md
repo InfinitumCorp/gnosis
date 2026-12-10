@@ -51,6 +51,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   an `mx:` line outside `mode: none`, RFC 8461 3.2) counts as unreadable, as senders discard it. A DMARC record without a valid `p=`, or with an `sp=` that is not none/quarantine/reject (receivers then act as `p=none`, RFC 7489 6.6.3), is a fail; a `rua=` that is a bare
   address rather than a `mailto:` URI is a warning (receivers send no reports to it).
 - AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
+- DNS TXT data in presentation form (Cloudflare DoH) is unescaped per RFC 1035 5.1: `\DDD` decimal bytes are rebuilt and read as UTF-8, `\X` is `X`.
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
 - Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage" or a silently missing check; a query GDELT refuses is reported as such, not as a timeout). AI summary: the configured LLM providers (below).
 - `GNOSIS_OFFLINE=1` skips CT, GDELT and AI and uses only the system resolver for DNS.

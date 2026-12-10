@@ -123,6 +123,12 @@ test('sign-in check asks the Cumulus://ID userinfo endpoint and rejects junk', a
 test('DNS-over-HTTPS answers parse for every record type', () => {
   assert.equal(parseAnswer('TXT', '"v=spf1 include:a" " -all"'), 'v=spf1 include:a -all');
   assert.equal(parseAnswer('TXT', 'note="quoted" text'), 'note="quoted" text'); // Google DoH: bare text
+  // RFC 1035 5.1 escapes in Cloudflare's presentation form: \DDD is a byte (UTF-8 rebuilt), \X is X.
+  assert.equal(parseAnswer('TXT', '"v=spf1 \\034a\\" -all"'), 'v=spf1 "a" -all');
+  assert.equal(parseAnswer('TXT', '"caf\\195\\169"'), 'caf\u00e9');
+  assert.equal(parseAnswer('TXT', '"a\\\\b"'), 'a\\b');
+  assert.equal(parseAnswer('TXT', '"x\\09"'), 'x09');
+  assert.equal(parseAnswer('TXT', '"\u{1F512}\\032ok"'), '\u{1F512} ok');
   assert.deepEqual(parseAnswer('MX', '10 route1.mx.cloudflare.net.'), { priority: 10, exchange: 'route1.mx.cloudflare.net' });
   assert.equal(parseAnswer('NS', 'cecelia.ns.cloudflare.com.'), 'cecelia.ns.cloudflare.com');
   assert.deepEqual(parseAnswer('CAA', '0 issue "letsencrypt.org"'), { tag: 'issue', value: 'letsencrypt.org' });

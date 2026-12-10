@@ -19,8 +19,24 @@ const unquote = (s) => {
   const str = String(s).trim();
   if (!(str.length >= 2 && str.startsWith('"') && str.endsWith('"'))) return String(s);
   const parts = str.match(/"((?:[^"\\]|\\.)*)"/g);
-  return parts ? parts.map((p) => p.slice(1, -1).replace(/\\(.)/g, '$1')).join('') : String(s);
+  return parts ? decodeTxt(parts.map((p) => p.slice(1, -1)).join('')) : String(s);
 };
+
+// Presentation-form escapes (RFC 1035 5.1): \DDD is one byte by decimal value (non-ASCII or control
+// bytes, e.g. UTF-8 in a verification token), \X is X itself. Bytes are rebuilt and read as UTF-8.
+function decodeTxt(s) {
+  if (!s.includes('\\')) return s;
+  const out = [];
+  for (let i = 0; i < s.length; i++) {
+    const d = s[i] === '\\' ? s.slice(i + 1, i + 4) : '';
+    if (/^\d{3}$/.test(d) && Number(d) < 256) { out.push(Buffer.from([Number(d)])); i += 3; continue; }
+    if (s[i] === '\\' && i + 1 < s.length) i++;
+    const ch = String.fromCodePoint(s.codePointAt(i));
+    out.push(Buffer.from(ch, 'utf8'));
+    i += ch.length - 1;
+  }
+  return Buffer.concat(out).toString('utf8');
+}
 
 // A CAA property; critical: true only when the issuer-critical flag (128) is set (RFC 8659 4.1).
 const caaRecord = (flags, tag, value) => ({ tag: String(tag).toLowerCase(), value, ...(Number(flags) & 128 ? { critical: true } : {}) });
