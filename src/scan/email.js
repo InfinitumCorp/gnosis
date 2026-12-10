@@ -84,10 +84,10 @@ export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
 // budget ran out (unknown). Each include/redirect term counts before it is followed, so loops end.
 // `broken`, when given, collects include: targets without exactly one SPF record (RFC 7208 5.2: permanent error).
 // `open`, when given, collects { name, term } for pass-qualified include: targets (reached through
-// pass-qualified includes before the all) whose record itself passes every sender (+all or a wide range).
+// pass-qualified includes before the all, or a redirect inside one) whose record passes every sender (+all or a wide range).
 export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 25, broken = null, open = null } = {}) {
   let count = 0, queries = 0;
-  const walk = async (rec, passing = true) => {
+  const walk = async (rec, passing = true, nested = false) => {
     const terms = rec.trim().split(/\s+/).slice(1);
     const hasAll = terms.some((t) => /^[+\-~?]?all$/i.test(t));
     const targets = [];
@@ -109,11 +109,12 @@ export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 
       if (!recs) throw new Error('lookup failed');
       const next = recs.filter(isSpfRecord);
       if (next.length === 1) {
-        if (open && include && pass) {
+        // A redirect inside an included record hands that record's result to the include, so it counts too.
+        if (open && pass && (include || nested)) {
           const term = spfWideRange(next[0]) || (spfVerdict(next[0]) === 'open' ? next[0].trim().split(/\s+/).find((x) => /^\+?all$/i.test(x)) : null);
           if (term) open.push({ name, term });
         }
-        await walk(next[0], pass);
+        await walk(next[0], pass, nested || include);
       }
       else if (broken && include) broken.push(name); // a broken redirect target is judged by resolveSpfVerdict
     }

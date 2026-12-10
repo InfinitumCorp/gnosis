@@ -647,6 +647,9 @@ test('spfLookupCount collects pass-qualified includes whose record passes everyo
   assert.deepEqual(await run('v=spf1 -include:plus.test ~include:plus.test ?include:plus.test -all'), [], 'non-pass qualifiers do not authorize');
   assert.deepEqual(await run('v=spf1 -all include:plus.test'), [], 'after the all is never evaluated');
   assert.deepEqual(await run('v=spf1 -include:outer.test -all'), [], 'nested under a fail-qualified include');
+  zone['hop.test'] = ['v=spf1 redirect=plus.test'];
+  assert.deepEqual(await run('v=spf1 include:hop.test -all'), [{ name: 'plus.test', term: '+all' }], 'redirect inside an included record');
+  assert.deepEqual(await run('v=spf1 redirect=plus.test'), [], 'a top-level redirect is judged by resolveSpfVerdict');
 });
 
 test('scanEmail SPF: an include that passes everyone is a fail (mocked DoH)', async () => {
