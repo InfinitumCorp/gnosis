@@ -85,6 +85,13 @@ export function isPublicAddress(ip) {
     // (RFC 6666, 9780), benchmarking 2001:2::/48, documentation 3fff::/20 (RFC 9637), SRv6 SIDs 5f00::/16.
     if (g[0] === 0x100 && g[1] === 0 && g[2] === 0 && g[3] <= 1) return false;
     if (g[0] === 0x2001 && g[1] === 2 && g[2] === 0) return false;
+    // The rest of IETF protocol assignments 2001::/23 is not globally reachable either (e.g. deprecated
+    // ORCHID 2001:10::/28), except the registry's listed exceptions: anycast 2001:1::1-3/128, AMT
+    // 2001:3::/32, AS112 2001:4:112::/48, LISP EIDs 2001:5::/32, ORCHIDv2 2001:20::/28, DRIP 2001:30::/28.
+    if (g[0] === 0x2001 && g[1] < 0x200) {
+      const anycast = g[1] === 1 && g.slice(2, 7).every((x) => x === 0) && g[7] >= 1 && g[7] <= 3;
+      if (!(anycast || g[1] === 3 || (g[1] === 4 && g[2] === 0x112) || g[1] === 5 || (g[1] >= 0x20 && g[1] <= 0x3f))) return false;
+    }
     if (g[0] === 0x3fff && g[1] <= 0x0fff) return false;
     if (g[0] === 0x5f00) return false;
     if ((g[0] & 0xfe00) === 0xfc00) return false;
