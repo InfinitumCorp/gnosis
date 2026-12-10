@@ -197,7 +197,8 @@ export function cspAllowsInlineScripts(v) {
   const blocks = (policy) => {
     const dirs = policy.split(';').map((d) => d.trim().split(/\s+/)).filter((d) => d[0]);
     const find = (n) => dirs.find((d) => d[0].toLowerCase() === n);
-    const d = find('script-src') || find('default-src');
+    // Inline <script> elements obey script-src-elem first (CSP3), then script-src, then default-src.
+    const d = find('script-src-elem') || find('script-src') || find('default-src');
     if (!d) return false;
     const src = d.slice(1).map((x) => x.toLowerCase());
     return !src.includes("'unsafe-inline'") || src.some((x) => /^'(nonce-|sha(256|384|512)-)/.test(x) || x === "'strict-dynamic'");

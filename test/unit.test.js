@@ -551,6 +551,9 @@ test("cspAllowsInlineScripts: 'unsafe-inline' without nonce/hash/strict-dynamic 
   assert.equal(cspAllowsInlineScripts("script-src 'unsafe-inline' 'sha256-xyz='"), false);
   assert.equal(cspAllowsInlineScripts("script-src 'unsafe-inline' 'strict-dynamic' https:"), false);
   assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline', script-src 'self'"), false);
+  // script-src-elem overrides script-src for <script> elements (CSP3).
+  assert.equal(cspAllowsInlineScripts("script-src 'self'; script-src-elem 'self' 'unsafe-inline'"), true);
+  assert.equal(cspAllowsInlineScripts("script-src 'self' 'unsafe-inline'; script-src-elem 'self'"), false);
   assert.equal(cspAllowsInlineScripts("SCRIPT-SRC 'self' 'UNSAFE-INLINE'"), true);
 });
 
