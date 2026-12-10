@@ -670,6 +670,12 @@ test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 
   assert.equal(noHttpsFinding('timed out', 'connection refused').status, 'fail');
   assert.equal(noHttpsFinding('connection refused', 'timed out').status, 'fail');
   assert.match(noHttpsFinding('connection refused').detail, /\(connection refused\)/);
+  // Seen live on a filtered network: both ports reset. That is the path, not the site.
+  assert.equal(noHttpsFinding('connection reset', 'connection reset').status, 'info');
+  assert.equal(noHttpsFinding('connection reset', 'timed out').status, 'info');
+  assert.equal(noHttpsFinding('timed out', 'connection reset').status, 'info');
+  assert.equal(noHttpsFinding('connection reset', undefined).status, 'fail');
+  assert.equal(noHttpsFinding('connection reset', 'connection refused').status, 'fail');
 });
 
 test('summarizeCt: numbered staging and admin hosts (dev2, staging01, db1) are flagged, longer words are not', () => {

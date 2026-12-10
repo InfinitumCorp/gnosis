@@ -57,12 +57,14 @@ export const certErrorText = (code) => CERT_ERRORS[code] || (code ? String(code)
 // Why a page request failed, in a few words: a certificate rejection carries Node's long altnames message.
 export const readFailure = (e) => e?.name === 'TimeoutError' ? 'timed out' : CERT_ERRORS[e?.code] || tlsReason(e) || e?.message || 'unknown error';
 
-// No certificate could be read. When port 443 timed out and port 80 also timed out, nothing on the host
-// answered this scanner: that is a network path problem (scanner blocked, host down for the moment), not
-// proof that the site has no HTTPS, so it is reported without weight instead of failing the whole section.
+// No certificate could be read. When port 443 and port 80 both timed out or were reset, nothing on the host
+// answered this scanner: that is a network path problem (scanner blocked or filtered, host down for the
+// moment), not proof that the site has no HTTPS, so it is reported without weight instead of failing the
+// whole section. A refusal is a real answer (nothing listens), and a reset on 443 alone is a broken HTTPS.
+const NO_ANSWER = ['timed out', 'connection reset'];
 export function noHttpsFinding(tlsWhy, httpWhy) {
-  if (tlsWhy === 'timed out' && httpWhy === 'timed out') {
-    return finding('web.tls', 'HTTPS certificate', 'info', 'Neither port 443 nor port 80 answered this scanner in time, so HTTPS could not be checked. The site may be down or blocking scanners; try again shortly.', null, 0);
+  if (NO_ANSWER.includes(tlsWhy) && NO_ANSWER.includes(httpWhy)) {
+    return finding('web.tls', 'HTTPS certificate', 'info', 'Neither port 443 nor port 80 answered this scanner (timed out or reset), so HTTPS could not be checked. The site may be down, or blocking or filtering scanners; try again shortly.', null, 0);
   }
   return finding('web.tls', 'HTTPS certificate', 'fail', `No HTTPS service answered on port 443${tlsWhy ? ` (${tlsWhy})` : ''}.`, 'Serve the site over HTTPS with a valid certificate.', 3);
 }
@@ -289,7 +291,7 @@ export async function scanWeb(domain) {
   try { cert = await withTimeout(certInfo(host), 9000, 'TLS'); } catch (e) { facts.tlsError = e.message; facts.tlsReason = tlsReason(e); }
   if (!cert) {
     // Say why (refused, timed out, handshake error): a timeout can be transient, a refusal is not.
-    if (facts.tlsReason === 'timed out') await upgradeP; // need to know whether port 80 answered
+    if (NO_ANSWER.includes(facts.tlsReason)) await upgradeP; // need to know whether port 80 answered
     out.push(noHttpsFinding(facts.tlsReason, facts.httpReason));
   } else {
     facts.tls = cert;
