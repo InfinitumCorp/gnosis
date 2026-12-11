@@ -5,7 +5,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import net from 'node:net';
-import { assertPublicHost, finding, isPublicAddress, publicLookup, UA, UA_NO_LINK, withTimeout } from './util.js';
+import { assertPublicHost, finding, isPublicAddress, publicLookup, UA, UA_VISITOR, withTimeout } from './util.js';
 
 // Facts from a peer certificate. Never throws: a hostile server controls these fields, and an exception
 // inside the TLS connect callback would escape every try/catch and crash the process.
@@ -222,13 +222,14 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
   return { upgraded: false, status: first };
 }
 
-// The HTTP->HTTPS check as visitors see it. A plain-HTTP 2xx is asked once more without the contact link
-// in the user agent: sites that serve crawlers over plain HTTP (duckduckgo.com) still redirect visitors,
+// The HTTP->HTTPS check as visitors see it. Plain HTTP that ends without reaching HTTPS (a 2xx, or
+// redirects that stay on http://) is asked once more with a browser-compatible user agent: sites that
+// serve crawlers or non-browsers over plain HTTP (duckduckgo.com, www.google.com) still redirect visitors,
 // and that redirect is what counts. Only an upgrade on the second try changes the answer.
 export async function upgradeCheck(domain, { fetchHop = request, checkHost } = {}) {
   const r = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u), checkHost });
-  if (r.upgraded || r.status < 200 || r.status >= 300) return r;
-  const again = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u, { ua: UA_NO_LINK }), checkHost }).catch(() => null);
+  if (r.upgraded || r.status < 200 || r.status >= 400) return r;
+  const again = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u, { ua: UA_VISITOR }), checkHost }).catch(() => null);
   return again?.upgraded ? again : r;
 }
 

@@ -9,6 +9,10 @@ export const UA = 'GNOSIS-ExposureScan/0.1 (+https://infinitumcorporation.ai; pa
 // crawler and serve it plain HTTP (seen live: http://duckduckgo.com/ answers 200 to crawlers, 301 to
 // https:// for everyone else), so the HTTP->HTTPS check asks once more with this before it warns.
 export const UA_NO_LINK = 'GNOSIS-ExposureScan/0.1 (passive public checks)';
+// A browser-compatible user agent that still names the scanner, for the same second try. Some sites upgrade
+// only browsers to HTTPS (seen live: http://www.google.com/ answers 200 to any other client, 302 to https://
+// for Chrome and for this string), so only a browser-like client sees the redirect visitors get.
+export const UA_VISITOR = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 GNOSIS-ExposureScan/0.1';
 
 // A registrable hostname: letters, digits, hyphens, dots; at least one dot; no IP literals.
 const HOST = /^(?=.{4,253}$)(?!-)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}[a-z0-9]$/;
