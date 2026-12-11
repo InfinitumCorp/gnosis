@@ -5,7 +5,7 @@ import { spfVerdict, spfWideRange, spfDuplicateModifier, isSpfRecord, spfRedirec
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
-import { issueSeal, verifySeal, encodeSeal, decodeSeal, canonical } from '../src/seal.js';
+import { issueSeal, verifySeal, encodeSeal, decodeSeal, canonical, badgeMaxAge, STALE_DAYS } from '../src/seal.js';
 import { badgeSvg } from '../src/badge.js';
 import { allow } from '../server.js';
 
@@ -152,6 +152,23 @@ test('Readiness Seal verifies and detects tampering', () => {
   assert.equal(verifySeal(decodeSeal(token.slice(0, Math.floor(token.length / 2)))).reason, 'The seal could not be read.');
   assert.equal(verifySeal({ ...seal, kid: 'deadbeefdeadbeef' }).reason, 'Signed by an unknown key.');
   assert.equal(canonical({ b: 1, a: [2, { d: 1, c: 2 }] }), '{"a":[2,{"c":2,"d":1}],"b":1}');
+});
+
+test('badgeMaxAge: a cached badge never outlives its seal', () => {
+  const now = Date.parse('2026-12-11T12:00:00Z');
+  const at = (msAgo) => ({ payload: { scannedAt: new Date(now - msAgo).toISOString() } });
+  const day = 86400000;
+  // Fresh seal: the usual hour.
+  assert.equal(badgeMaxAge(at(day), { valid: true, stale: false }, now), 3600);
+  // 10 minutes before it expires: cached 10 minutes, not an hour past expiry.
+  assert.equal(badgeMaxAge(at(STALE_DAYS * day - 600000), { valid: true, stale: false }, now), 600);
+  // At or past expiry (verdict not yet stale by rounding): not cached.
+  assert.equal(badgeMaxAge(at(STALE_DAYS * day), { valid: true, stale: false }, now), 0);
+  // Unreadable date on a valid seal: not cached.
+  assert.equal(badgeMaxAge({ payload: { scannedAt: 'junk' } }, { valid: true, stale: false }, now), 0);
+  // Expired or invalid badges do not change: the usual hour.
+  assert.equal(badgeMaxAge(at(40 * day), { valid: true, stale: true }, now), 3600);
+  assert.equal(badgeMaxAge(null, { valid: false }, now), 3600);
 });
 
 test('badge escapes text and marks invalid seals', () => {
