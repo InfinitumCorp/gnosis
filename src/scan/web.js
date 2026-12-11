@@ -33,7 +33,12 @@ export function tlsReason(e) {
   if (/ECONNREFUSED/.test(t)) return 'connection refused';
   if (/timed out|ETIMEDOUT|TimeoutError/i.test(t)) return 'timed out';
   if (/ECONNRESET|socket hang up|EPIPE/i.test(t)) return 'connection reset';
-  if (/ENOTFOUND|EAI_AGAIN|ENODATA/.test(t)) return 'no address';
+  // No route from the scanner to the host: most often an IPv6-only site scanned from a host without IPv6
+  // (AWS Lambda / Vercel functions have no IPv6 egress). That is the scanner's network, not the site.
+  if (/ENETUNREACH|EHOSTUNREACH|EADDRNOTAVAIL/.test(t)) return 'network unreachable';
+  // EAI_AGAIN is a temporary resolver failure (the lookup did not complete), not an answer of "no address".
+  if (/EAI_AGAIN/.test(t)) return 'DNS lookup failed';
+  if (/ENOTFOUND|ENODATA/.test(t)) return 'no address';
   if (/ENOTPUBLIC/.test(t)) return 'not a public address';
   if (/SSL|TLS|EPROTO|handshake|wrong version/i.test(t)) return 'TLS handshake failed';
   return '';
@@ -61,10 +66,12 @@ export const readFailure = (e) => e?.name === 'TimeoutError' ? 'timed out' : CER
 // answered this scanner: that is a network path problem (scanner blocked or filtered, host down for the
 // moment), not proof that the site has no HTTPS, so it is reported without weight instead of failing the
 // whole section. A refusal is a real answer (nothing listens), and a reset on 443 alone is a broken HTTPS.
-const NO_ANSWER = ['timed out', 'connection reset'];
+// Reasons that say the scanner got no answer (rather than a refusal or a broken handshake from the site).
+const NO_ANSWER = ['timed out', 'connection reset', 'network unreachable', 'DNS lookup failed'];
 export function noHttpsFinding(tlsWhy, httpWhy) {
   if (NO_ANSWER.includes(tlsWhy) && NO_ANSWER.includes(httpWhy)) {
-    return finding('web.tls', 'HTTPS certificate', 'info', 'Neither port 443 nor port 80 answered this scanner (timed out or reset), so HTTPS could not be checked. The site may be down, or blocking or filtering scanners; try again shortly.', null, 0);
+    const why = [...new Set([tlsWhy, httpWhy])].join(', ');
+    return finding('web.tls', 'HTTPS certificate', 'info', `Neither port 443 nor port 80 answered this scanner (${why}), so HTTPS could not be checked. The site may be down, or blocking or filtering scanners; try again shortly.`, null, 0);
   }
   return finding('web.tls', 'HTTPS certificate', 'fail', `No HTTPS service answered on port 443${tlsWhy ? ` (${tlsWhy})` : ''}.`, 'Serve the site over HTTPS with a valid certificate.', 3);
 }

@@ -542,6 +542,11 @@ test('tlsReason turns connection errors into short plain reasons', async () => {
   assert.equal(tlsReason({ code: 'EPROTO', message: 'D45E0000:error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure' }), 'TLS handshake failed');
   assert.equal(tlsReason({ code: 'ECONNRESET' }), 'connection reset');
   assert.equal(tlsReason(null), '');
+  // No route from the scanner (IPv6-only site, scanner without IPv6) and a resolver hiccup are not answers.
+  assert.equal(tlsReason({ code: 'ENETUNREACH', message: 'connect ENETUNREACH 2a10:e000:1::12:443' }), 'network unreachable');
+  assert.equal(tlsReason({ code: 'EHOSTUNREACH' }), 'network unreachable');
+  assert.equal(tlsReason({ code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN example.com' }), 'DNS lookup failed');
+  assert.equal(tlsReason({ code: 'ENOTFOUND' }), 'no address');
 });
 
 test('parseMtaStsPolicy reads mode, mx and max_age; rejects invalid policies', async () => {
@@ -577,6 +582,9 @@ test('fetchMtaStsPolicy: 200 + valid policy, non-200/redirect/bad cert are probl
   assert.match((await fetchMtaStsPolicy('a.com', { checkHost: fail(Object.assign(new Error('getaddrinfo ENOTFOUND mta-sts.a.com'), { code: 'ENOTFOUND' })) })).problem, /^mta-sts\.a\.com, where the policy file must be served, has no address$/);
   assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail(Object.assign(new Error('timeout'), { name: 'TimeoutError' })) })).unknown, 'timed out');
   assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail({ code: 'ECONNRESET' }) })).unknown, 'connection reset');
+  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: fail(Object.assign(new Error('getaddrinfo EAI_AGAIN mta-sts.a.com'), { code: 'EAI_AGAIN' })) })).unknown, 'DNS lookup failed');
+  // An IPv6-only policy host scanned from a host without IPv6: our network, not a broken policy.
+  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail(Object.assign(new Error('connect ENETUNREACH'), { code: 'ENETUNREACH' })) })).unknown, 'network unreachable');
 });
 
 test('mxMatchesPolicy: exact names and one-label wildcards (RFC 8461 4.1)', async () => {
@@ -925,6 +933,14 @@ test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 
   assert.equal(noHttpsFinding('timed out', 'connection reset').status, 'info');
   assert.equal(noHttpsFinding('connection reset', undefined).status, 'fail');
   assert.equal(noHttpsFinding('connection reset', 'connection refused').status, 'fail');
+  // An IPv6-only site scanned from a host without IPv6 (Vercel/Lambda): both ports unreachable is the
+  // scanner's network, not 'No HTTPS service' (before: weight-3 fail). Same for a resolver hiccup.
+  const v6 = noHttpsFinding('network unreachable', 'network unreachable');
+  assert.equal(v6.status, 'info');
+  assert.match(v6.detail, /\(network unreachable\)/);
+  assert.equal(noHttpsFinding('DNS lookup failed', 'timed out').status, 'info');
+  assert.match(noHttpsFinding('DNS lookup failed', 'timed out').detail, /\(DNS lookup failed, timed out\)/);
+  assert.equal(noHttpsFinding('network unreachable', 'connection refused').status, 'fail');
 });
 
 test('summarizeCt: numbered staging and admin hosts (dev2, staging01, db1) are flagged, longer words are not', () => {
