@@ -260,6 +260,23 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.equal(revealsVersion('Apache/2.4.6.1'), true);
 });
 
+test('metaCsp: a CSP set in a <meta http-equiv> tag in the head counts, like the header', async () => {
+  const { metaCsp, cspRestrictsScripts } = await import('../src/scan/web.js');
+  // Attribute order, quoting, case and entities (&#39; is how many generators write 'self').
+  assert.equal(metaCsp('<html><head><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src &#39;self&#39;; script-src &#x27;self&#x27; &amp;"></head><body>'), "default-src 'self'; script-src 'self' &");
+  assert.equal(metaCsp(`<head><META content='script-src "self"' HTTP-EQUIV=content-security-policy /></head>`), 'script-src "self"');
+  assert.ok(cspRestrictsScripts(metaCsp('<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">')));
+  // Several tags are all enforced, so they join like several headers.
+  assert.equal(metaCsp('<head><meta http-equiv="Content-Security-Policy" content="img-src *"><meta http-equiv="Content-Security-Policy" content="script-src \'self\'"></head>'), "img-src *, script-src 'self'");
+  // Not a policy: commented out, inside a script, in the body, report-only (meta report-only is ignored), empty.
+  assert.equal(metaCsp('<head><!-- <meta http-equiv="Content-Security-Policy" content="default-src *"> --></head>'), null);
+  assert.equal(metaCsp('<head><script>var t = "<meta http-equiv=Content-Security-Policy content=a>";</script></head>'), null);
+  assert.equal(metaCsp('<head></head><body><meta http-equiv="Content-Security-Policy" content="default-src \'self\'"></body>'), null);
+  assert.equal(metaCsp('<head><meta http-equiv="Content-Security-Policy-Report-Only" content="default-src \'self\'"><meta http-equiv="Content-Security-Policy" content=" "></head>'), null);
+  assert.equal(metaCsp(''), null);
+  assert.equal(metaCsp(undefined), null);
+});
+
 test('refusedScan: bot-wall, WAF, geo-block and error statuses are not the site', async () => {
   const { refusedScan } = await import('../src/scan/web.js');
   for (const s of [406, 417, 418, 423, 429, 451, 500, 503]) assert.equal(refusedScan(s), true, String(s));

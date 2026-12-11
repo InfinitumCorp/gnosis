@@ -243,6 +243,26 @@ export function hstsInvalid(v) {
 export const cspRestrictsScripts = (v) => String(v || '').split(',').some((policy) =>
   policy.split(';').some((d) => /^\s*(default-src|script-src)(\s|$)/i.test(d)));
 
+// The Content-Security-Policy a page sets in <meta http-equiv="Content-Security-Policy" content="..."> tags
+// in its head (HTML 4.2.5.3: enforced like the header, except frame-ancestors, report-uri and sandbox, which
+// browsers ignore there; so the clickjacking check never reads it). Comments and scripts are skipped, the
+// body is not searched, entities in the value are decoded. Several tags are all enforced, so they are
+// comma-joined like several headers. Returns the policy or null.
+const ENTITIES = { quot: '"', apos: "'", amp: '&', lt: '<', gt: '>', nbsp: ' ' };
+const decodeEntities = (t) => t.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (m, d, x, n) =>
+  d || x ? String.fromCodePoint(Math.min(Number.parseInt(d || x, d ? 10 : 16), 0x10ffff)) : ENTITIES[n.toLowerCase()] ?? m);
+export function metaCsp(html) {
+  const head = String(html || '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<script\b[\s\S]*?(?:<\/script\s*>|$)/gi, '').split(/<body[\s>]/i)[0];
+  const policies = [];
+  for (const [tag] of head.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs = {};
+    for (const a of tag.slice(5).matchAll(/([^\s"'=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) attrs[a[1].toLowerCase()] ??= a[2] ?? a[3] ?? a[4];
+    const value = decodeEntities(attrs.content || '').trim();
+    if (decodeEntities(attrs['http-equiv'] || '').trim().toLowerCase() === 'content-security-policy' && value) policies.push(value);
+  }
+  return policies.length ? policies.join(', ') : null;
+}
+
 // Referrer-Policy that still sends full URLs cross-origin. Browsers use the last token they recognise
 // (W3C Referrer Policy 11.1), so 'no-referrer, unsafe-url' leaks. An unrecognised value is not a leak claim.
 const REFERRER_TOKENS = ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
@@ -501,7 +521,11 @@ export async function scanWeb(domain) {
   const headersP = !cert ? [] : (async (out) => {
     try {
       const r = await get(`https://${host}/`, { redirect: 'follow' });
-      r.body?.cancel().catch(() => {}); // only the headers are needed
+      // Only the headers are needed, unless there is no CSP header: browsers also enforce a policy set in a
+      // <meta http-equiv> tag in the page's head, so the start of an HTML page is read for one.
+      const metaPolicy = !r.headers.get('content-security-policy') && r.status >= 200 && r.status < 300 && /html/i.test(r.headers.get('content-type') || '')
+        ? await readCapped(r, 65536).then(metaCsp, () => null)
+        : (r.body?.cancel().catch(() => {}), null);
       // A bot-protection, rate-limit or error page is not the site: its missing headers would be false fails.
       if (r.status === 403 || refusedScan(r.status)) throw new Error(`HTTP ${r.status}`);
       const h = r.headers;
@@ -518,7 +542,7 @@ export async function scanWeb(domain) {
       facts.server = h.get('server') || null;
       facts.poweredBy = h.get('x-powered-by') || null;
       for (const [name, label, risk, fix, w] of HEADER_CHECKS) {
-        const v = h.get(name);
+        const v = h.get(name) || (name === 'content-security-policy' ? metaPolicy : null);
         if (name === 'strict-transport-security' && v) { out.push(hstsFinding(v, label, w, { plain: Boolean(downgrade) })); continue; }
         if (name === 'content-security-policy' && !v && h.get('content-security-policy-report-only')) {
           out.push(finding(`web.h.${name}`, label, 'warn', 'CSP is report-only, so nothing is blocked yet.', 'Enforce the policy once reports are clean.', w));
@@ -552,7 +576,7 @@ export async function scanWeb(domain) {
           out.push(finding(`web.h.${name}`, label, 'warn', `Referrer-Policy is ${referrerPolicyLeaks(v)}, which still sends full page URLs to other HTTPS sites.`, fix, w));
           continue;
         }
-        out.push(v ? finding(`web.h.${name}`, label, 'pass', 'Present.', null, w) : finding(`web.h.${name}`, label, w >= 2 ? 'fail' : 'warn', risk, fix, w));
+        out.push(v ? finding(`web.h.${name}`, label, 'pass', h.get(name) ? 'Present.' : 'Present (in a <meta> tag on the home page).', null, w) : finding(`web.h.${name}`, label, w >= 2 ? 'fail' : 'warn', risk, fix, w));
       }
       const frame = framingRestricted(h.get('x-frame-options'), h.get('content-security-policy'));
       out.push(frame ? finding('web.h.frame', 'Clickjacking protection', 'pass', 'Framing is restricted.', null, 1)
