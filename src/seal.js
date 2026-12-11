@@ -13,6 +13,8 @@ export function sealKeys() {
   if (raw) {
     const pem = raw.includes('BEGIN') ? raw : Buffer.from(raw, 'base64').toString('utf8');
     const privateKey = createPrivateKey(pem);
+    // Seals are documented and verified as Ed25519; an RSA or EC key would sign something else entirely.
+    if (privateKey.asymmetricKeyType !== 'ed25519') throw new Error(`GNOSIS_SEAL_KEY must be an Ed25519 private key (got ${privateKey.asymmetricKeyType || 'unknown'})`);
     keys = { privateKey, publicKey: createPublicKey(privateKey), dev: false };
   } else {
     const kp = generateKeyPairSync('ed25519');
@@ -51,16 +53,29 @@ export function issueSeal(scan) {
   return { payload, digest, sig, kid: k.kid, dev: k.dev };
 }
 
+// A seal older than this reads as expired.
+export const STALE_DAYS = 30;
+
+// How long a badge may be cached (seconds). A badge for a valid seal must not outlive the seal: cached for
+// the usual hour, a badge fetched shortly before day 30 kept showing the grade after the seal had expired.
+export function badgeMaxAge(seal, verdict, now = Date.now()) {
+  if (!verdict?.valid || verdict.stale) return 3600;
+  const left = Math.floor((Date.parse(seal?.payload?.scannedAt) + STALE_DAYS * 86400000 - now) / 1000);
+  return Number.isFinite(left) ? Math.max(0, Math.min(3600, left)) : 0;
+}
+
 export function verifySeal(seal) {
   try {
     const k = sealKeys();
-    if (!seal || seal.kid !== k.kid) return { valid: false, reason: 'Signed by an unknown key.' };
+    // A truncated or garbled link decodes to nothing usable: that is unreadable, not a foreign key.
+    if (!seal || typeof seal !== 'object' || !seal.payload || typeof seal.payload !== 'object' || typeof seal.sig !== 'string') return { valid: false, reason: 'The seal could not be read.' };
+    if (seal.kid !== k.kid) return { valid: false, reason: 'Signed by an unknown key.' };
     const body = Buffer.from(canonical(seal.payload));
     if (createHash('sha256').update(body).digest('hex') !== seal.digest) return { valid: false, reason: 'The seal contents were changed.' };
     const ok = verify(null, body, k.publicKey, Buffer.from(seal.sig, 'base64url'));
     if (!ok) return { valid: false, reason: 'The signature does not match.' };
     const ageDays = (Date.now() - Date.parse(seal.payload.scannedAt)) / 86400000;
-    return { valid: true, stale: ageDays > 30, ageDays: Math.floor(ageDays) };
+    return { valid: true, stale: ageDays > STALE_DAYS, ageDays: Math.floor(ageDays) };
   } catch {
     return { valid: false, reason: 'The seal could not be read.' };
   }

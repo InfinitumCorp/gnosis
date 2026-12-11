@@ -5,6 +5,8 @@
   if (!token) { out.textContent = 'No seal to verify.'; return; }
   try {
     const r = await (await fetch(`/api/verify?seal=${encodeURIComponent(token)}`)).json();
+    // A server error ({ error }) is not a verdict: say verification is unavailable, not that the seal is invalid.
+    if (typeof r?.valid !== 'boolean') throw new Error('no verdict');
     if (!r.valid) { out.textContent = 'Not valid'; out.style.color = '#111820'; out.style.fontWeight = '700'; detail.textContent = r.reason || 'This seal could not be verified.'; return; }
     const p = r.payload;
     out.textContent = r.stale ? `Valid, but ${r.ageDays} days old` : `Verified: grade ${p.grade}`;

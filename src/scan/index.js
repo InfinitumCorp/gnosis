@@ -1,6 +1,6 @@
 // One {GNOSIS} exposure scan: "know yourself" (cyber exposure) + "know the enemy" (narrative exposure).
-import { normalizeDomain } from './util.js';
-import { scanDns } from './dns.js';
+import { normalizeDomain, withTimeout } from './util.js';
+import { scanDns, domainExists } from './dns.js';
 import { scanEmail } from './email.js';
 import { scanWeb } from './web.js';
 import { scanCt } from './ct.js';
@@ -10,8 +10,12 @@ import { pillarScore, grade, overall, priorities } from './score.js';
 
 export const SCAN_VERSION = '0.1.0';
 
-const settle = async (label, p) => {
-  try { return await p; } catch (e) { return { findings: [{ id: `${label}.error`, title: label, status: 'info', detail: `This check could not run (${e.message}).`, fix: null, weight: 0 }], facts: null }; }
+// No section may hold the scan longer than this. With the AI summary deadline (30 s by default) after it,
+// a scan stays under the 120 s serverless request limit. Sections have tighter budgets of their own.
+const SECTION_MS = 80000;
+
+export const settle = async (label, p, ms = SECTION_MS) => {
+  try { return await withTimeout(p, ms, label); } catch (e) { return { findings: [{ id: `${label}.error`, title: label, status: 'info', detail: `This check could not run (${e.message}).`, fix: null, weight: 0 }], facts: null }; }
 };
 
 const skipped = (id, title) => ({ findings: [{ id, title, status: 'info', detail: 'Skipped: this deployment runs without third-party data sources.', fix: null, weight: 0 }], facts: null });
@@ -20,6 +24,11 @@ export async function runScan(input, { name, narrative = true, external = proces
   const domain = normalizeDomain(input);
   if (!domain) throw Object.assign(new Error('Enter a public domain name, like example.com.'), { status: 400 });
   const started = Date.now();
+  // A typo or lapsed domain would otherwise spend a minute on CT logs and news and still get a grade.
+  // Capped at 5 s (then the scan just runs) so 5 + 80 s sections + 30 s AI stays under the 120 s limit.
+  if (!(await withTimeout(domainExists(domain), 5000, 'DNS').catch(() => true))) {
+    throw Object.assign(new Error(`${domain} has no DNS records. Check the spelling.`), { status: 400 });
+  }
 
   const [dns, email, web, ct, nar] = await Promise.all([
     settle('dns', scanDns(domain)),

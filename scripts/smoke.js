@@ -14,9 +14,19 @@ for (const [ed, port] of editions) {
     env: { ...process.env, PORT: String(port), GNOSIS_EDITION: ed, GNOSIS_ALLOWED_DOMAINS: 'example.mil', GNOSIS_AMPLITUDE_KEY: 'test-public-key-0123456789', GNOSIS_AUDIT_FILE: `smoke-${ed}.jsonl` },
   }));
 }
-await new Promise((r) => setTimeout(r, 1500));
+// Wait until every server answers /api/health (a fixed sleep fails on a slow or busy machine), at most 15 s.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function ready(port) {
+  for (const end = Date.now() + 15000; Date.now() < end; await sleep(200)) {
+    try { if ((await fetch(`http://localhost:${port}/api/health`)).ok) return true; } catch { /* not listening yet */ }
+  }
+  return false;
+}
 
 try {
+  const up = await Promise.all(editions.map(([, port]) => ready(port)));
+  editions.forEach(([ed, port], i) => { if (!up[i]) check(false, `${ed}: server did not start on port ${port} within 15 s`); });
+  if (failed) throw new Error('servers did not start');
   for (const [ed, port] of editions) {
     const base = `http://localhost:${port}`;
     const home = await fetch(base + '/');
@@ -44,6 +54,8 @@ try {
     }
     check((await fetch(base + '/../server.js')).status === 404, `${ed}: no path traversal`);
   }
+} catch (e) {
+  if (!failed) check(false, `smoke run aborted: ${e.message}`);
 } finally {
   for (const p of procs) p.kill();
 }

@@ -5,7 +5,8 @@ import { handle } from '../server.js';
 export const config = { maxDuration: 120 };
 
 export default function vercel(req, res) {
-  const u = new URL(req.url, 'http://local');
+  let u;
+  try { u = new URL(req.url, 'http://local'); } catch { return handle(req, res); } // handle() answers 400
   if (u.pathname === '/api/index') {
     const p = u.searchParams.get('p') || '/';
     u.searchParams.delete('p');

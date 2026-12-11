@@ -109,10 +109,13 @@ function cool(model, ms) { state.cool.set(model, Date.now() + ms); }
 
 // Chat completion through Google. Returns { text, model, provider } or throws if every Google model failed
 // (callers then fall through to the product's other providers). Extra OpenAI-style fields (tools, stream) pass through.
-export async function googleChat(messages, { tier = 'smart', env = process.env, fetchImpl = fetch, timeoutMs = 25000, ...extra } = {}) {
+// `models` (a list of ids, e.g. a provider entry's configured smart/fast list) replaces the automatic choice.
+export async function googleChat(messages, { tier = 'smart', env = process.env, fetchImpl = fetch, timeoutMs = 25000, models: fixed, ...extra } = {}) {
   if (!googleAvailable(env)) throw Object.assign(new Error('google provider not configured'), { code: 'NO_KEY' });
   if (state.hostCoolUntil > Date.now()) throw Object.assign(new Error('google unavailable in this region'), { code: 'GEO' });
-  const list = await candidates(tier, env, fetchImpl);
+  const list = Array.isArray(fixed) && fixed.length
+    ? fixed.filter((m) => (state.cool.get(m) || 0) <= Date.now())
+    : await candidates(tier, env, fetchImpl);
   if (!list.length) throw new Error('all Google models cooling down');
   let last;
   for (const model of list.slice(0, 5)) {
@@ -129,8 +132,9 @@ export async function googleChat(messages, { tier = 'smart', env = process.env, 
           state.hostCoolUntil = Date.now() + 3600 * 1000;
           throw Object.assign(new Error('google geo-blocked'), { code: 'GEO' });
         }
-        const ra = Number(r.headers?.get?.('retry-after')) || 0;
-        const failover = [429, 403, 404].includes(r.status) || r.status >= 500 || /RESOURCE_EXHAUSTED/.test(body);
+        // Retry-After in seconds; bounded so a bogus value cannot bench a model for weeks.
+        const ra = Math.min(Math.max(Number(r.headers?.get?.('retry-after')) || 0, 0), COOL_ZERO_QUOTA / 1000);
+        const failover = [429, 403, 404, 408].includes(r.status) || r.status >= 500 || /RESOURCE_EXHAUSTED/.test(body);
         if (!failover) throw Object.assign(new Error(`HTTP ${r.status}`), { code: 'FATAL' });
         const zeroQuota = r.status === 429 && /limit:\s*0\b|check your plan and billing/i.test(body);
         cool(model, zeroQuota ? COOL_ZERO_QUOTA : r.status >= 500 ? COOL_BUSY : ra ? ra * 1000 : r.status === 429 ? 60000 : 300000);
