@@ -339,6 +339,11 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.equal(botChallenge(H({ 'set-cookie': 'qrator_jsr=v2.0.1797025877.561; Max-Age=300; Path=/' })), 'Qrator');
   assert.equal(botChallenge(H({}), '<html><head><script src="/__qrator/qauth.js"></script></head><body></body></html>'), 'Qrator');
   assert.equal(botChallenge(H({ server: 'QRATOR', 'set-cookie': 'session=1' }), '<html><body>shop</body></html>'), null, 'a page passed by Qrator is the site');
+  // AWS WAF's challenge page without x-amzn-waf-action (www.booking.com answers 202 with it, seen live) and
+  // the stock page (gokuProps); a page using the WAF SDK for its own fetches is the site.
+  assert.equal(botChallenge(H({ server: 'CloudFront' }), '<html><head><script>window.awsWafCookieDomainList = [\'booking.com\'];</script><script src="/__challenge_x/challenge.js"></script></head><body><div id="challenge-container"></div><script>AwsWafIntegration.getToken().then(() => { window.location.href = newHref; });</script></body></html>'), 'AWS WAF');
+  assert.equal(botChallenge(H({}), '<script>window.gokuProps = {"key":"AQID"};</script><script src="https://x.token.awswaf.com/x/challenge.js"></script><script>AwsWafIntegration.checkForceRefresh().then(() => window.location.reload(true));</script>'), 'AWS WAF');
+  assert.equal(botChallenge(H({}), `<html><head><script src="https://x.token.awswaf.com/x/challenge.js" defer></script></head><body><h1>Shop</h1><script>AwsWafIntegration.fetch('/api/cart')</script>${'<p>text</p>'.repeat(200)}</body></html>`), null);
   assert.equal(botCheckText('Imperva'), 'an Imperva bot check');
   assert.equal(botCheckText('AWS WAF'), 'an AWS WAF bot check');
   assert.equal(botCheckText('Cloudflare'), 'a Cloudflare bot check');

@@ -322,6 +322,11 @@ export function botChallenge(headers, html = '') {
   const page = String(html || '').slice(0, 65536);
   // Sucuri's JavaScript check is a 200 page whose script builds a cookie in sucuri_cloudproxy_js and reloads.
   if (/\bsucuri_cloudproxy_js\b/.test(page)) return 'Sucuri';
+  // AWS WAF's challenge page is also served without x-amzn-waf-action (seen live: www.booking.com answers
+  // 202 with its own copy, graded C on that page's missing CSP/XCTO/frame headers). It runs the WAF script
+  // (AwsWafIntegration) in an empty challenge-container, or carries the stock page's gokuProps; a normal
+  // page that only uses the WAF SDK for its own requests has neither.
+  if (/\bAwsWafIntegration\b/.test(page) && (/id=["']?challenge-container\b/i.test(page) || /\bgokuProps\b/.test(page))) return 'AWS WAF';
   // Normal Imperva pages also load an /_Incapsula_Resource script; only the block page frames its incident
   // page (SWUDNSAI) or names an incident ID, and the JavaScript challenge is a tiny page whose empty body
   // only loads that script.
