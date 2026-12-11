@@ -788,8 +788,15 @@ export async function scanWeb(domain) {
       if (st === 'missing') {
         await headersP;
         const alt = securityTxtHomeHost(domain, host, homeUrl);
-        // The fallback can only add a file: if it cannot be read, the scanned host's answer stands.
-        const st2 = alt ? await read(alt).catch(() => 'missing') : 'missing';
+        // The site lives there, so a blocked or failed read there leaves the check unanswered (seen live:
+        // autodesk.com has no file on the apex, and www.autodesk.com refuses this scanner with 403).
+        let st2 = 'missing';
+        if (alt) {
+          try { st2 = await read(alt); } catch (e) {
+            out.push(finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'info', `security.txt could not be read right now on ${alt}, where the home page leads (${readFailure(e)}).`, null, 0));
+            return out;
+          }
+        }
         if (st2 !== 'missing') { st = st2; at = alt; }
       }
       const where = at ? ` (on ${at}, where the home page leads)` : '';
