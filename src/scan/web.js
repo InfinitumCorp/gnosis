@@ -212,9 +212,10 @@ export async function upgradeCheck(domain, { fetchHop = request, checkHost } = {
 export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || '').replace(/(?<![\w./-])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])/g, ''));
 
 // Statuses a bot wall, WAF or geo-block answers with instead of the site: 406 (ModSecurity's default
-// block), 418, 423 (nic.ru's JavaScript challenge page), 429 (rate limit), 451 (blocked for legal reasons)
-// and 5xx. Headers or a missing file on such a page describe the block, not the site.
-export const refusedScan = (s) => s === 406 || s === 418 || s === 423 || s === 429 || s === 451 || s >= 500;
+// block), 417 (the scanner sends no Expect header, so this refuses the client: outlook.com answers its
+// /mail/ page with 417 to non-browser clients), 418, 423 (nic.ru's JavaScript challenge page), 429 (rate
+// limit), 451 (blocked for legal reasons) and 5xx. Headers or a missing file on such a page describe the block, not the site.
+export const refusedScan = (s) => s === 406 || s === 417 || s === 418 || s === 423 || s === 429 || s === 451 || s >= 500;
 
 // HSTS max-age in seconds (RFC 6797 6.1.1: the value may be quoted, the directive name is case-insensitive).
 // Only the first header counts (8.1; several arrive comma-joined), so 'includeSubDomains, max-age=31536000'

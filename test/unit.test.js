@@ -262,7 +262,7 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
 
 test('refusedScan: bot-wall, WAF, geo-block and error statuses are not the site', async () => {
   const { refusedScan } = await import('../src/scan/web.js');
-  for (const s of [406, 418, 423, 429, 451, 500, 503]) assert.equal(refusedScan(s), true, String(s));
+  for (const s of [406, 417, 418, 423, 429, 451, 500, 503]) assert.equal(refusedScan(s), true, String(s));
   for (const s of [200, 301, 401, 403, 404, 410]) assert.equal(refusedScan(s), false, String(s));
 });
 
