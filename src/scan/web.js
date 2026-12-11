@@ -598,6 +598,19 @@ export function skipReason(kind, domain, e) {
   return why === 'timed out' || e?.code === 'ETIMEOUT' ? 'the DNS lookup timed out' : 'the DNS lookup did not complete';
 }
 
+// The plain-HTTP redirect finding when the HTTPS home page did not show the site. The same bot check
+// usually answers plain HTTP with 200 too (ssi.gouv.fr, seen live), and a site that refuses the scanner on
+// its HTTPS home page (403: an access-denied or geo-block wall, seen with hm.com's Akamai 'Access Denied'
+// from Russia) refuses plain HTTP the same way; either answer says nothing about the redirect visitors get.
+export function wallRedirect(findings, facts) {
+  const why = facts.botCheck ? { re: /answered (2\d\d) /, text: `${botCheckText(facts.botCheck)} guards this site` }
+    : facts.refused === 403 ? { re: /answered (40[13]) /, text: 'the HTTPS home page refused the scanner too (HTTP 403)' } : null;
+  return findings.map((f) => {
+    const m = why && f.id === 'web.redirect' && f.status === 'warn' && f.detail.match(why.re);
+    return m ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', `Plain HTTP answered ${m[1]}, but ${why.text}, so the redirect could not be checked right now.`, null, 0) : f;
+  });
+}
+
 export async function scanWeb(domain) {
   const out = [];
   const facts = { host: domain };
@@ -670,7 +683,7 @@ export async function scanWeb(domain) {
         : (r.body?.cancel().catch(() => {}), '');
       const meta = html ? { 'content-security-policy': metaCsp(html), 'referrer-policy': metaReferrer(html) } : {};
       // A bot-protection, rate-limit or error page is not the site: its missing headers would be false fails.
-      if (r.status === 403 || refusedScan(r.status)) throw new Error(`HTTP ${r.status}`);
+      if (r.status === 403 || refusedScan(r.status)) { facts.refused = r.status; throw new Error(`HTTP ${r.status}`); }
       const wall = botChallenge(r.headers, html);
       if (wall) { facts.botCheck = wall; throw new Error(`${botCheckText(wall)} answered instead of the page`); }
       const h = r.headers;
@@ -761,12 +774,7 @@ export async function scanWeb(domain) {
   })([]);
 
   const parts = await Promise.all([upgradeP, headersP, securityTxtP]);
-  // The same bot check usually answers plain HTTP with 200 too (ssi.gouv.fr, seen live), so a 2xx there
-  // says nothing about the site's redirect.
-  if (facts.botCheck) {
-    const i = parts[0].findIndex((f) => f.id === 'web.redirect' && f.status === 'warn' && /answered 2\d\d /.test(f.detail));
-    if (i >= 0) parts[0][i] = finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', `Plain HTTP answered ${parts[0][i].detail.match(/answered (\d+)/)[1]}, but ${botCheckText(facts.botCheck)} guards this site, so the redirect could not be checked right now.`, null, 0);
-  }
+  parts[0] = wallRedirect(parts[0], facts);
   for (const part of parts) out.push(...part);
   return { findings: out, facts };
 }

@@ -343,6 +343,26 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.equal(botCheckText('AWS WAF'), 'an AWS WAF bot check');
   assert.equal(botCheckText('Cloudflare'), 'a Cloudflare bot check');
 
+  // The plain-HTTP answer of a walled site is not graded: a 2xx next to a bot check (ssi.gouv.fr), a 401/403
+  // when the HTTPS home page refused the scanner with 403 too (hm.com's Akamai 'Access Denied', seen live).
+  const { wallRedirect } = await import('../src/scan/web.js');
+  const { finding } = await import('../src/scan/util.js');
+  const plain = (s) => [finding('web.redirect', 'HTTP upgrades to HTTPS', 'warn', `Plain HTTP answered ${s} without redirecting to HTTPS.`, 'Redirect every http:// request to https://.', 1)];
+  const walled = (s, facts) => wallRedirect(plain(s), facts)[0];
+  assert.match(walled(200, { botCheck: 'Cloudflare' }).detail, /^Plain HTTP answered 200, but a Cloudflare bot check guards this site, so the redirect could not be checked right now\.$/);
+  assert.equal(walled(200, { botCheck: 'Cloudflare' }).status, 'info');
+  assert.equal(walled(403, { botCheck: 'Cloudflare' }).status, 'warn');
+  const geo = walled(403, { refused: 403 });
+  assert.equal(geo.status, 'info');
+  assert.equal(geo.weight, 0);
+  assert.match(geo.detail, /answered 403, but the HTTPS home page refused the scanner too/);
+  assert.equal(walled(401, { refused: 403 }).status, 'info');
+  assert.equal(walled(200, { refused: 403 }).status, 'warn', 'a 200 over plain HTTP is still served to visitors');
+  assert.equal(walled(403, { refused: 429 }).status, 'warn', 'only a 403 wall on the home page counts');
+  assert.equal(walled(403, {}).status, 'warn');
+  const pass = finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', 'Plain HTTP redirects (301) to HTTPS.', null, 1);
+  assert.deepEqual(wallRedirect([pass], { refused: 403 }), [pass]);
+
   // The scanner offers only classic key-exchange groups (www.baidu.com closes Node's post-quantum ClientHello,
   // seen live); the list must stay valid for this OpenSSL, or every TLS connection would fail.
   const { TLS_GROUPS } = await import('../src/scan/web.js');
