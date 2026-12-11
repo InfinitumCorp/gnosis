@@ -46,6 +46,10 @@ export function tlsReason(e) {
   if (/EAI_AGAIN/.test(t)) return 'DNS lookup failed';
   if (/ENOTFOUND|ENODATA/.test(t)) return 'no address';
   if (/ENOTPUBLIC/.test(t)) return 'not a public address';
+  // The server answered, but only with what current TLS refuses (seen with dh480/rc4.badssl.com): a
+  // Diffie-Hellman key too small to accept, or a handshake_failure alert because no cipher is shared.
+  if (/MODULUS_TOO_SMALL|DH_KEY_TOO_SMALL|dh key too small|UNKNOWN_SECURITY_BITS/i.test(t)) return 'key exchange too weak';
+  if (/ALERT_HANDSHAKE_FAILURE|alert handshake failure|NO_SHARED_CIPHER|no shared cipher/i.test(t)) return 'no cipher in common';
   if (/SSL|TLS|EPROTO|handshake|wrong version/i.test(t)) return 'TLS handshake failed';
   return '';
 }
@@ -74,11 +78,14 @@ export const readFailure = (e) => e?.name === 'TimeoutError' ? 'timed out' : CER
 // whole section. A refusal is a real answer (nothing listens), and a reset on 443 alone is a broken HTTPS.
 // Reasons that say the scanner got no answer (rather than a refusal or a broken handshake from the site).
 const NO_ANSWER = ['timed out', 'connection reset', 'network unreachable', 'DNS lookup failed'];
+const HANDSHAKE_FAILED = ['TLS handshake failed', 'key exchange too weak', 'no cipher in common'];
 export function noHttpsFinding(tlsWhy, httpWhy) {
   if (NO_ANSWER.includes(tlsWhy) && NO_ANSWER.includes(httpWhy)) {
     const why = [...new Set([tlsWhy, httpWhy])].join(', ');
     return finding('web.tls', 'HTTPS certificate', 'info', `Neither port 443 nor port 80 answered this scanner (${why}), so HTTPS could not be checked. The site may be down, or blocking or filtering scanners; try again shortly.`, null, 0);
   }
+  // Something answered on 443, but no secure connection could be set up: say so, not 'no HTTPS service'.
+  if (HANDSHAKE_FAILED.includes(tlsWhy)) return finding('web.tls', 'HTTPS certificate', 'fail', `Port 443 answered, but the TLS handshake failed (${tlsWhy}), so browsers cannot open the site securely.`, tlsWhy === 'TLS handshake failed' ? 'Serve the site over HTTPS with a valid certificate and TLS 1.2 or 1.3.' : 'Enable TLS 1.2/1.3 with modern ciphers (ECDHE with AES-GCM or ChaCha20) and drop weak Diffie-Hellman groups.', 3);
   return finding('web.tls', 'HTTPS certificate', 'fail', `No HTTPS service answered on port 443${tlsWhy ? ` (${tlsWhy})` : ''}.`, 'Serve the site over HTTPS with a valid certificate.', 3);
 }
 

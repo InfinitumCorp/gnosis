@@ -666,7 +666,10 @@ test('tlsReason turns connection errors into short plain reasons', async () => {
   const { tlsReason } = await import('../src/scan/web.js');
   assert.equal(tlsReason({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 1.2.3.4:443' }), 'connection refused');
   assert.equal(tlsReason(new Error('TLS timed out')), 'timed out');
-  assert.equal(tlsReason({ code: 'EPROTO', message: 'D45E0000:error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure' }), 'TLS handshake failed');
+  assert.equal(tlsReason({ code: 'EPROTO', message: 'D45E0000:error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure' }), 'no cipher in common');
+  assert.equal(tlsReason({ code: 'ERR_SSL_MODULUS_TOO_SMALL', message: 'Diffie-Hellman routines:DH_check_params_ex:modulus too small' }), 'key exchange too weak');
+  assert.equal(tlsReason({ code: 'ERR_SSL_UNKNOWN_SECURITY_BITS', message: 'EVP_PKEY_get_security_bits:unknown security bits' }), 'key exchange too weak');
+  assert.equal(tlsReason({ code: 'EPROTO', message: 'ssl3_get_record:wrong version number' }), 'TLS handshake failed');
   assert.equal(tlsReason({ code: 'ECONNRESET' }), 'connection reset');
   assert.equal(tlsReason(null), '');
   // No route from the scanner (IPv6-only site, scanner without IPv6) and a resolver hiccup are not answers.
@@ -1085,6 +1088,11 @@ test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 
   assert.equal(noHttpsFinding('timed out', 'connection refused').status, 'fail');
   assert.equal(noHttpsFinding('connection refused', 'timed out').status, 'fail');
   assert.match(noHttpsFinding('connection refused').detail, /\(connection refused\)/);
+  // A handshake that fails is an answer on 443, not 'no HTTPS service' (dh480/rc4.badssl.com, seen live).
+  assert.match(noHttpsFinding('no cipher in common').detail, /^Port 443 answered, but the TLS handshake failed \(no cipher in common\)/);
+  assert.equal(noHttpsFinding('key exchange too weak', 'timed out').status, 'fail');
+  assert.equal(noHttpsFinding('key exchange too weak').weight, 3);
+  assert.match(noHttpsFinding('TLS handshake failed').detail, /^Port 443 answered/);
   // Seen live on a filtered network: both ports reset. That is the path, not the site.
   assert.equal(noHttpsFinding('connection reset', 'connection reset').status, 'info');
   assert.equal(noHttpsFinding('connection reset', 'timed out').status, 'info');
