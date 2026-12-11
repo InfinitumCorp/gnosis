@@ -433,10 +433,14 @@ export function framingRestricted(xfo, csp) {
 // empty 'Contact:' tells researchers nothing), 'expired' when its Expires date has passed,
 // 'missing' otherwise. A missing or unreadable Expires is not held against the file. An HTML page
 // (a site answering every path with its home page or a soft 404) is not a security.txt (RFC 9116 3: text/plain).
+// 'nocontact': a file is served with other RFC 9116 fields, or a field naming a contact under another name,
+// but no usable Contact line (seen live: dropbox.com publishes 'Bug Bounty Contact: ...' and 'Hiring: ...'),
+// so it is there for people but tools that read the standard field find no way to report.
+const SECTXT_FIELD = /^(?:expires|encryption|acknowledg(?:e)?ments|canonical|policy|hiring|preferred-languages|csaf|contact|[a-z][\w -]*contact)[ \t]*:/im;
 export function securityTxtStatus(body, now = Date.now(), contentType = '') {
   const text = String(body || '');
   if (/html/i.test(String(contentType || '')) && /^\s*</.test(text)) return 'missing';
-  if (!/^contact:[ \t]*\S/im.test(text)) return 'missing';
+  if (!/^contact:[ \t]*\S/im.test(text)) return SECTXT_FIELD.test(text) ? 'nocontact' : 'missing';
   const m = text.match(/^expires:[ \t]*(\S+)/im);
   const exp = m ? Date.parse(m[1]) : NaN;
   return !Number.isNaN(exp) && exp < now ? 'expired' : 'ok';
@@ -635,6 +639,8 @@ export async function scanWeb(domain) {
       const st = r.ok ? securityTxtStatus(body, Date.now(), r.headers.get('content-type')) : 'missing';
       out.push(st === 'ok'
         ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'pass', 'Researchers know where to report problems.', null, 1)
+        : st === 'nocontact'
+        ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'security.txt is published but has no Contact field (RFC 9116 requires one), so tools that read it find no way to reach you.', 'Add a Contact: line (a mailto: or https: address) to /.well-known/security.txt, plus Expires.', 0.5)
         : st === 'expired'
         ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'security.txt has expired, so researchers are told not to trust its contact details.', 'Update the Expires date (at most a year ahead) and review the contacts.', 1)
         : finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'No security.txt: people who find a hole in your systems have no safe way to tell you.', 'Publish /.well-known/security.txt with Contact and Expires.', 1));
