@@ -251,16 +251,32 @@ export const cspRestrictsScripts = (v) => String(v || '').split(',').some((polic
 const ENTITIES = { quot: '"', apos: "'", amp: '&', lt: '<', gt: '>', nbsp: ' ' };
 const decodeEntities = (t) => t.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (m, d, x, n) =>
   d || x ? String.fromCodePoint(Math.min(Number.parseInt(d || x, d ? 10 : 16), 0x10ffff)) : ENTITIES[n.toLowerCase()] ?? m);
-export function metaCsp(html) {
+// The attributes of every <meta> tag in the head, in order, names lower-cased and values entity-decoded.
+function headMetas(html) {
   const head = String(html || '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<script\b[\s\S]*?(?:<\/script\s*>|$)/gi, '').split(/<body[\s>]/i)[0];
-  const policies = [];
-  for (const [tag] of head.matchAll(/<meta\b[^>]*>/gi)) {
+  return [...head.matchAll(/<meta\b[^>]*>/gi)].map(([tag]) => {
     const attrs = {};
-    for (const a of tag.slice(5).matchAll(/([^\s"'=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) attrs[a[1].toLowerCase()] ??= a[2] ?? a[3] ?? a[4];
-    const value = decodeEntities(attrs.content || '').trim();
-    if (decodeEntities(attrs['http-equiv'] || '').trim().toLowerCase() === 'content-security-policy' && value) policies.push(value);
-  }
+    for (const a of tag.slice(5).matchAll(/([^\s"'=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) attrs[a[1].toLowerCase()] ??= decodeEntities(a[2] ?? a[3] ?? a[4]);
+    return attrs;
+  });
+}
+export function metaCsp(html) {
+  const policies = headMetas(html)
+    .filter((a) => (a['http-equiv'] || '').trim().toLowerCase() === 'content-security-policy' && (a.content || '').trim())
+    .map((a) => a.content.trim());
   return policies.length ? policies.join(', ') : null;
+}
+
+// The referrer policy a page sets in <meta name="referrer" content="..."> (HTML 4.2.5.1, honoured by browsers
+// like the header). Legacy values are mapped (never, default, always, origin-when-crossorigin); each tag with
+// a known policy replaces the previous one and an unknown one is ignored, so the last known one wins. Only
+// unknown values: the last is returned, so it is reported as a value browsers ignore. None: null.
+const LEGACY_REFERRER = { never: 'no-referrer', default: 'strict-origin-when-cross-origin', always: 'unsafe-url', 'origin-when-crossorigin': 'origin-when-cross-origin' };
+export function metaReferrer(html) {
+  const values = headMetas(html)
+    .filter((a) => (a.name || '').trim().toLowerCase() === 'referrer' && (a.content || '').trim())
+    .map((a) => { const v = a.content.trim().toLowerCase(); return LEGACY_REFERRER[v] || v; });
+  return values.filter((v) => REFERRER_TOKENS.includes(v)).at(-1) || values.at(-1) || null;
 }
 
 // Referrer-Policy that still sends full URLs cross-origin. Browsers use the last token they recognise
@@ -521,11 +537,12 @@ export async function scanWeb(domain) {
   const headersP = !cert ? [] : (async (out) => {
     try {
       const r = await get(`https://${host}/`, { redirect: 'follow' });
-      // Only the headers are needed, unless there is no CSP header: browsers also enforce a policy set in a
-      // <meta http-equiv> tag in the page's head, so the start of an HTML page is read for one.
-      const metaPolicy = !r.headers.get('content-security-policy') && r.status >= 200 && r.status < 300 && /html/i.test(r.headers.get('content-type') || '')
-        ? await readCapped(r, 65536).then(metaCsp, () => null)
-        : (r.body?.cancel().catch(() => {}), null);
+      // Only the headers are needed, unless the CSP or Referrer-Policy header is missing: browsers also honour
+      // both when set in <meta> tags in the page's head, so the start of an HTML page is read for them.
+      // A header, when sent, is what is judged.
+      const meta = (!r.headers.get('content-security-policy') || !r.headers.get('referrer-policy')) && r.status >= 200 && r.status < 300 && /html/i.test(r.headers.get('content-type') || '')
+        ? await readCapped(r, 65536).then((html) => ({ 'content-security-policy': metaCsp(html), 'referrer-policy': metaReferrer(html) }), () => ({}))
+        : (r.body?.cancel().catch(() => {}), {});
       // A bot-protection, rate-limit or error page is not the site: its missing headers would be false fails.
       if (r.status === 403 || refusedScan(r.status)) throw new Error(`HTTP ${r.status}`);
       const h = r.headers;
@@ -542,7 +559,7 @@ export async function scanWeb(domain) {
       facts.server = h.get('server') || null;
       facts.poweredBy = h.get('x-powered-by') || null;
       for (const [name, label, risk, fix, w] of HEADER_CHECKS) {
-        const v = h.get(name) || (name === 'content-security-policy' ? metaPolicy : null);
+        const v = h.get(name) || meta[name] || null;
         if (name === 'strict-transport-security' && v) { out.push(hstsFinding(v, label, w, { plain: Boolean(downgrade) })); continue; }
         if (name === 'content-security-policy' && !v && h.get('content-security-policy-report-only')) {
           out.push(finding(`web.h.${name}`, label, 'warn', 'CSP is report-only, so nothing is blocked yet.', 'Enforce the policy once reports are clean.', w));

@@ -277,6 +277,24 @@ test('metaCsp: a CSP set in a <meta http-equiv> tag in the head counts, like the
   assert.equal(metaCsp(undefined), null);
 });
 
+test('metaReferrer: <meta name="referrer"> sets the policy like the header; the last known value wins', async () => {
+  const { metaReferrer, referrerPolicyLeaks, referrerPolicyRecognised } = await import('../src/scan/web.js');
+  assert.equal(metaReferrer('<head><meta name="referrer" content="strict-origin-when-cross-origin"></head>'), 'strict-origin-when-cross-origin');
+  assert.equal(metaReferrer("<head><META CONTENT='No-Referrer' NAME=Referrer></head>"), 'no-referrer');
+  // Legacy values map to their policies; 'always' leaks full URLs.
+  assert.equal(metaReferrer('<meta name="referrer" content="never">'), 'no-referrer');
+  assert.equal(metaReferrer('<meta name="referrer" content="default">'), 'strict-origin-when-cross-origin');
+  assert.ok(referrerPolicyLeaks(metaReferrer('<meta name="referrer" content="always">')));
+  // An unknown value is ignored by browsers: a later or earlier known one still applies.
+  assert.equal(metaReferrer('<meta name="referrer" content="origin"><meta name="referrer" content="bogus">'), 'origin');
+  assert.equal(metaReferrer('<meta name="referrer" content="origin"><meta name="referrer" content="same-origin">'), 'same-origin');
+  // Only unknown values: reported as such, so the check says browsers ignore it.
+  assert.equal(referrerPolicyRecognised(metaReferrer('<meta name="referrer" content="bogus">')), false);
+  assert.equal(metaReferrer('<head></head><body><meta name="referrer" content="no-referrer"></body>'), null);
+  assert.equal(metaReferrer('<meta name="description" content="no-referrer">'), null);
+  assert.equal(metaReferrer(''), null);
+});
+
 test('refusedScan: bot-wall, WAF, geo-block and error statuses are not the site', async () => {
   const { refusedScan } = await import('../src/scan/web.js');
   for (const s of [406, 417, 418, 423, 429, 451, 500, 503]) assert.equal(refusedScan(s), true, String(s));
