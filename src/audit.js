@@ -5,16 +5,20 @@
 // (GNOSIS_MASTER_KEY) before it hits disk; the chain hash is computed over the record itself, not
 // the envelope, so verification is independent of encryption and old plaintext logs stay verifiable.
 // Without a master key lines are written as plaintext exactly as before.
-import { appendFile, readFile } from 'node:fs/promises';
+import { appendFile, open, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { canonical } from './seal.js';
 import { sealRecord, openRecord } from './atrest.js';
 
 const GENESIS = '0'.repeat(64);
-let lastHash = null;
 let chain = Promise.resolve();
 
 const hashOf = (entry) => createHash('sha256').update(canonical(entry)).digest('hex');
+
+// The hash of the last entry, read from the file on every write (not cached), so the server and the CLI
+// (or two server processes) can share one log without one of them chaining onto a stale hash.
+// Only the end of the file is read: entries are small, so the last 64 KB always holds a whole line.
+const TAIL_BYTES = 64 * 1024;
 
 // One line of the file: an encrypted INF5 envelope in the `rec` field, or legacy bare JSON.
 function decodeLine(line) {
@@ -41,21 +45,26 @@ const encodeLine = (entry, info) => {
 };
 
 async function tail(file) {
+  let fh;
+  try { fh = await open(file, 'r'); } catch (e) { if (e.code === 'ENOENT') return GENESIS; throw e; }
   try {
-    const lines = (await readFile(file, 'utf8')).trim().split('\n').filter(Boolean);
+    const { size } = await fh.stat();
+    const len = Math.min(size, TAIL_BYTES);
+    const buf = Buffer.alloc(len);
+    await fh.read(buf, 0, len, size - len);
+    let lines = buf.toString('utf8').trim().split('\n').filter(Boolean);
+    if (len < size) lines = lines.slice(1); // the first line of a partial read may be cut
+    if (!lines.length) lines = size ? (await readFile(file, 'utf8')).trim().split('\n').slice(-1) : [];
     if (!lines.length) return GENESIS;
-    const last = decodeLine(lines.at(-1));
-    return last?.hash || GENESIS;
-  } catch (e) { if (e.code === 'ENOENT') return GENESIS; throw e; }
+    return decodeLine(lines.at(-1))?.hash || GENESIS;
+  } finally { await fh.close(); }
 }
 
 export function audit(file, event) {
   const run = async () => {
-    if (lastHash === null) lastHash = await tail(file);
-    const body = { at: new Date().toISOString(), ...event, prev: lastHash };
+    const body = { at: new Date().toISOString(), ...event, prev: await tail(file) };
     const entry = { ...body, hash: hashOf(body) };
     await appendFile(file, `${encodeLine(entry)}\n`, { mode: 0o600 });
-    lastHash = entry.hash;
     return entry;
   };
   const p = chain.then(run, run);
@@ -67,8 +76,10 @@ export async function verifyAudit(file) {
   let prev = GENESIS;
   const lines = (await readFile(file, 'utf8')).trim().split('\n').filter(Boolean);
   for (let i = 0; i < lines.length; i++) {
+    // A garbled or truncated line (a torn write, a hand edit) breaks the chain at that line; it must be
+    // reported as where the chain breaks, not crash the check.
     const decoded = decodeLine(lines[i]);
-    if (!decoded) return { ok: false, brokenAt: i + 1, entries: lines.length };
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return { ok: false, brokenAt: i + 1, entries: lines.length };
     const { hash, ...body } = decoded;
     if (body.prev !== prev || hashOf(body) !== hash) return { ok: false, brokenAt: i + 1, entries: lines.length };
     prev = hash;
@@ -76,4 +87,4 @@ export async function verifyAudit(file) {
   return { ok: true, entries: lines.length };
 }
 
-export const _resetAuditForTests = () => { lastHash = null; };
+export const _resetAuditForTests = () => {}; // nothing is cached any more; kept for existing tests

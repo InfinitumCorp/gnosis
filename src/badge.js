@@ -7,10 +7,10 @@ export function badgeSvg(payload, verdict) {
   const right = ok ? (stale ? `${payload.grade} · EXPIRED` : `GRADE ${payload.grade}`) : 'UNVERIFIED';
   const domain = ok ? payload.domain : 'seal not valid';
   const date = ok ? payload.scannedAt.slice(0, 10) : '';
-  const accent = !ok || stale ? '#52606b' : '#2454dd';
+  const accent = !ok || stale ? '#52606b' : '#111820';
   return `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="64" viewBox="0 0 300 64" role="img" aria-label="{GNOSIS} Readiness Seal: ${esc(domain)} ${esc(right)}">
-<rect width="300" height="64" rx="4" fill="#ffffff" stroke="#111820" stroke-width="2"/>
-<rect x="0" y="0" width="64" height="64" rx="4" fill="#111820"/>
+<rect width="300" height="64" rx="8" fill="#ffffff" stroke="#111820" stroke-width="2"/>
+<rect x="0" y="0" width="64" height="64" rx="8" fill="#111820"/>
 <text x="32" y="38" text-anchor="middle" font-family="Helvetica Neue,Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#ffffff">{G}</text>
 <text x="76" y="22" font-family="Helvetica Neue,Helvetica,Arial,sans-serif" font-size="10" letter-spacing="1.5" fill="#111820">{GNOSIS}™ READINESS SEAL</text>
 <text x="76" y="41" font-family="Helvetica Neue,Helvetica,Arial,sans-serif" font-size="14" font-weight="700" fill="#111820">${esc(domain.length > 26 ? domain.slice(0, 25) + '…' : domain)}</text>

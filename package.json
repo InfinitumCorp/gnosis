@@ -8,7 +8,8 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
-    "scan": "node scripts/scan.js"
+    "scan": "node scripts/scan.js",
+    "smoke": "node scripts/smoke.js"
   },
   "license": "UNLICENSED"
 }

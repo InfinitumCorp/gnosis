@@ -22,7 +22,7 @@
     const svgNS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNS, 'svg');
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'chart'); svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'News volume (ink) and tone (blue) over 30 days');
+    svg.setAttribute('aria-label', 'News volume (ink) and tone (grey) over 30 days');
     const line = (vals, color, lo, hi) => {
       if (vals.length < 2) return;
       const span = hi - lo || 1;
@@ -32,7 +32,7 @@
       svg.append(pl);
     };
     const v = volume.map((d) => d.value); line(v, '#111820', 0, Math.max(...v, 1));
-    const t = tone.map((d) => d.value); if (t.length) line(t, '#2454dd', Math.min(...t, -5), Math.max(...t, 5));
+    const t = tone.map((d) => d.value); if (t.length) line(t, '#52606b', Math.min(...t, -5), Math.max(...t, 5));
     return svg;
   }
 
@@ -97,8 +97,9 @@
       const token = window.CumulusID?.token?.();
       const res = await fetch(`/api/scan?${q}`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
       if (res.status === 401) { setStatus('status', 'Sign in with your Cumulus://ID to run a scan.', true); window.CumulusID?.signIn?.(); return; }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'The scan failed.');
+      // A platform error page (e.g. a gateway timeout) is not JSON: show the normal failure message, not a parser error.
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.overall) throw new Error(data.error || 'The scan failed.');
       setStatus('status', '');
       render(data);
     } catch (err) { setStatus('status', err.message, true); } finally { $('go').disabled = false; }
@@ -109,8 +110,10 @@
   $('seal-btn').addEventListener('click', async () => {
     if (!last) return;
     const q = new URLSearchParams({ domain: last.domain }); if (last.name) q.set('name', last.name);
-    const res = await fetch(`/api/seal?${q}`); const data = await res.json();
-    if (!res.ok) { setStatus('status', data.error, true); return; }
+    // Same failure handling as the scan form: a network error or a non-JSON platform error page shows a message.
+    let res, data;
+    try { res = await fetch(`/api/seal?${q}`); data = await res.json().catch(() => ({})); } catch (err) { setStatus('status', err.message, true); return; }
+    if (!res.ok || !data.badgeUrl) { setStatus('status', data.error || 'The scan failed.', true); return; }
     $('seal-img').src = data.badgeUrl; $('seal-verify').href = data.verifyUrl;
     $('seal-embed').value = `<a href="${data.verifyUrl}"><img src="${data.badgeUrl}" alt="{GNOSIS} Readiness Seal: ${last.domain}" width="300" height="64"></a>`;
     $('seal-out').hidden = false;
