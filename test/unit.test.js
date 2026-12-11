@@ -1102,3 +1102,12 @@ test('gdelt: a queued call whose caller has given up is dropped without contacti
     if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
   }
 });
+
+test('skipReason: plain words for a skipped website instead of the raw resolver error', async () => {
+  const { skipReason } = await import('../src/scan/web.js');
+  assert.equal(skipReason('none', 'a.com', { code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND a.com' }), 'a.com has no web address (no A or AAAA record)');
+  assert.equal(skipReason('private', 'a.com', new Error('resolves to a non-public address')), 'a.com resolves to a non-public address');
+  assert.equal(skipReason('unknown', 'a.com', { code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN a.com' }), 'the DNS lookup did not complete');
+  assert.equal(skipReason('unknown', 'a.com', { code: 'ETIMEOUT', message: 'queryA ETIMEOUT a.com' }), 'the DNS lookup timed out');
+  assert.doesNotMatch(skipReason('unknown', 'a.com', { code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN a.com' }), /getaddrinfo|EAI_/);
+});

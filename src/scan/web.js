@@ -409,6 +409,15 @@ export function downgradeFinding(finalUrl) {
   return finding('web.downgrade', 'Home page stays on HTTPS', 'fail', `The HTTPS home page redirects to plain HTTP (${u.host}), so visitors are moved off encryption.`, 'Serve the home page over HTTPS and redirect http:// to https://, never the reverse.', 2);
 }
 
+// Plain words for why the website checks were skipped (the raw resolver error, e.g. 'getaddrinfo
+// EAI_AGAIN proton.me', means nothing to a reader of the report).
+export function skipReason(kind, domain, e) {
+  if (kind === 'none') return `${domain} has no web address (no A or AAAA record)`;
+  if (kind === 'private') return `${domain} resolves to a non-public address`;
+  const why = tlsReason(e);
+  return why === 'timed out' || e?.code === 'ETIMEOUT' ? 'the DNS lookup timed out' : 'the DNS lookup did not complete';
+}
+
 export async function scanWeb(domain) {
   const out = [];
   const facts = { host: domain };
@@ -426,7 +435,7 @@ export async function scanWeb(domain) {
       // Why the website was skipped: 'none' (no address) and 'private' (not a public address) are answers
       // about the domain; 'unknown' (the lookup itself failed) is not, so a seal is not issued on it.
       facts.skipped = noAddress ? 'none' : e.message === 'resolves to a non-public address' ? 'private' : 'unknown';
-      out.push(finding('web.reach', 'Website reachable', 'info', `Website checks skipped: ${e.message}.`, null, 0));
+      out.push(finding('web.reach', 'Website reachable', 'info', `Website checks skipped: ${skipReason(facts.skipped, domain, e)}.`, null, 0));
       return { findings: out, facts };
     }
     host = facts.host = www;
