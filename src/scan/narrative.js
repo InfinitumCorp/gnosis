@@ -117,8 +117,11 @@ export async function scanNarrative(domain, name) {
       return settle(left < 3000 ? Promise.reject(new Error(`${label} timed out`)) : withTimeout(gdelt(url, 15000, { deadline: Date.now() + left }), left, label));
     };
     arts = await call(`${base}&mode=artlist&maxrecords=75&sort=datedesc`, 'news articles');
-    vol = await call(`${base}&mode=timelinevolraw`, 'news volume');
-    tone = await call(`${base}&mode=timelinetone`, 'news tone');
+    // Still 429 after gdelt()'s retry: GDELT is rate-limiting this address, and the other two calls would
+    // only be refused the same way (seen live: each refusal takes ~10 s, so a scan spent ~70 s on three).
+    const limited = arts.status === 'rejected' && /HTTP 429/.test(arts.reason?.message || '');
+    vol = limited ? arts : await call(`${base}&mode=timelinevolraw`, 'news volume');
+    tone = limited ? arts : await call(`${base}&mode=timelinetone`, 'news tone');
     if ([vol, tone, arts].some((x) => x.status === 'fulfilled')) {
       // A result with a failed part is kept briefly only, so one timeout does not hide data for six hours.
       if (newsCache.size >= 1000) newsCache.delete(newsCache.keys().next().value);

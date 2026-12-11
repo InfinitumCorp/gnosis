@@ -5,7 +5,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import net from 'node:net';
-import { assertPublicHost, finding, isPublicAddress, publicLookup, UA, withTimeout } from './util.js';
+import { assertPublicHost, finding, isPublicAddress, publicLookup, UA, UA_NO_LINK, withTimeout } from './util.js';
 
 // Facts from a peer certificate. Never throws: a hostile server controls these fields, and an exception
 // inside the TLS connect callback would escape every try/catch and crash the process.
@@ -104,10 +104,15 @@ function certInfoOnce(host, port, extra) {
   });
 }
 
+// Response headers accepted per request. Node's default (16 KB) is below what browsers take (Chrome about
+// 256 KB): webflow.com answers security.txt with two 8 KB CSP headers (16.5 KB in all), which Node refused
+// as 'Header overflow' although the file is served. 64 KB still bounds what a hostile host can send.
+export const MAX_HEADER_BYTES = 65536;
+
 // One GET without following redirects, as a standard Response. Uses node:http(s) rather than fetch() so
 // the connection goes through publicLookup: a name that re-resolves to a private address after
 // assertPublicHost (DNS rebinding) is refused at connect time. The timer covers headers and body.
-export function request(url, { timeoutMs = 10000, lookup = publicLookup } = {}) {
+export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA, maxHeaderSize = MAX_HEADER_BYTES } = {}) {
   const u = new URL(url);
   const mod = u.protocol === 'https:' ? https : u.protocol === 'http:' ? http : null;
   if (!mod) return Promise.reject(new Error('unsupported protocol'));
@@ -116,7 +121,7 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup } = {}) 
   if (lookup === publicLookup && net.isIP(literal) && !isPublicAddress(literal)) return Promise.reject(Object.assign(new Error('resolves to a non-public address'), { code: 'ENOTPUBLIC' }));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), timeoutMs);
-    const req = mod.request(u, { method: 'GET', agent: false, lookup, headers: { 'user-agent': UA, accept: 'text/html,*/*' } }, (res) => {
+    const req = mod.request(u, { method: 'GET', agent: false, lookup, maxHeaderSize, headers: { 'user-agent': ua, accept: 'text/html,*/*' } }, (res) => {
       res.on('close', () => clearTimeout(timer));
       try {
         const headers = new Headers();
@@ -195,6 +200,16 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
   return { upgraded: false, status: first };
 }
 
+// The HTTP->HTTPS check as visitors see it. A plain-HTTP 2xx is asked once more without the contact link
+// in the user agent: sites that serve crawlers over plain HTTP (duckduckgo.com) still redirect visitors,
+// and that redirect is what counts. Only an upgrade on the second try changes the answer.
+export async function upgradeCheck(domain, { fetchHop = request, checkHost } = {}) {
+  const r = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u), checkHost });
+  if (r.upgraded || r.status < 200 || r.status >= 300) return r;
+  const again = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u, { ua: UA_NO_LINK }), checkHost }).catch(() => null);
+  return again?.upgraded ? again : r;
+}
+
 // A Server / X-Powered-By value that names a software version (nginx/1.18.0, Microsoft-IIS/10.0, PHP/8.1),
 // as opposed to opaque edge identifiers such as "ECS (dcb/7F84)".
 // An IPv4 address in the header (nic.ru sends "Server: 31.177.76.4") names a host, not a software version;
@@ -202,9 +217,10 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
 export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || '').replace(/(?<![\w./-])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])/g, ''));
 
 // Statuses a bot wall, WAF or geo-block answers with instead of the site: 406 (ModSecurity's default
-// block), 418, 423 (nic.ru's JavaScript challenge page), 429 (rate limit), 451 (blocked for legal reasons)
-// and 5xx. Headers or a missing file on such a page describe the block, not the site.
-export const refusedScan = (s) => s === 406 || s === 418 || s === 423 || s === 429 || s === 451 || s >= 500;
+// block), 417 (the scanner sends no Expect header, so this refuses the client: outlook.com answers its
+// /mail/ page with 417 to non-browser clients), 418, 423 (nic.ru's JavaScript challenge page), 429 (rate
+// limit), 451 (blocked for legal reasons) and 5xx. Headers or a missing file on such a page describe the block, not the site.
+export const refusedScan = (s) => s === 406 || s === 417 || s === 418 || s === 423 || s === 429 || s === 451 || s >= 500;
 
 // HSTS max-age in seconds (RFC 6797 6.1.1: the value may be quoted, the directive name is case-insensitive).
 // Only the first header counts (8.1; several arrive comma-joined), so 'includeSubDomains, max-age=31536000'
@@ -231,6 +247,42 @@ export function hstsInvalid(v) {
 // comma-joined, and every policy is enforced, so one restricting policy is enough.
 export const cspRestrictsScripts = (v) => String(v || '').split(',').some((policy) =>
   policy.split(';').some((d) => /^\s*(default-src|script-src)(\s|$)/i.test(d)));
+
+// The Content-Security-Policy a page sets in <meta http-equiv="Content-Security-Policy" content="..."> tags
+// in its head (HTML 4.2.5.3: enforced like the header, except frame-ancestors, report-uri and sandbox, which
+// browsers ignore there; so the clickjacking check never reads it). Comments and scripts are skipped, the
+// body is not searched, entities in the value are decoded. Several tags are all enforced, so they are
+// comma-joined like several headers. Returns the policy or null.
+const ENTITIES = { quot: '"', apos: "'", amp: '&', lt: '<', gt: '>', nbsp: ' ' };
+const decodeEntities = (t) => t.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (m, d, x, n) =>
+  d || x ? String.fromCodePoint(Math.min(Number.parseInt(d || x, d ? 10 : 16), 0x10ffff)) : ENTITIES[n.toLowerCase()] ?? m);
+// The attributes of every <meta> tag in the head, in order, names lower-cased and values entity-decoded.
+function headMetas(html) {
+  const head = String(html || '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<script\b[\s\S]*?(?:<\/script\s*>|$)/gi, '').split(/<body[\s>]/i)[0];
+  return [...head.matchAll(/<meta\b[^>]*>/gi)].map(([tag]) => {
+    const attrs = {};
+    for (const a of tag.slice(5).matchAll(/([^\s"'=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) attrs[a[1].toLowerCase()] ??= decodeEntities(a[2] ?? a[3] ?? a[4]);
+    return attrs;
+  });
+}
+export function metaCsp(html) {
+  const policies = headMetas(html)
+    .filter((a) => (a['http-equiv'] || '').trim().toLowerCase() === 'content-security-policy' && (a.content || '').trim())
+    .map((a) => a.content.trim());
+  return policies.length ? policies.join(', ') : null;
+}
+
+// The referrer policy a page sets in <meta name="referrer" content="..."> (HTML 4.2.5.1, honoured by browsers
+// like the header). Legacy values are mapped (never, default, always, origin-when-crossorigin); each tag with
+// a known policy replaces the previous one and an unknown one is ignored, so the last known one wins. Only
+// unknown values: the last is returned, so it is reported as a value browsers ignore. None: null.
+const LEGACY_REFERRER = { never: 'no-referrer', default: 'strict-origin-when-cross-origin', always: 'unsafe-url', 'origin-when-crossorigin': 'origin-when-cross-origin' };
+export function metaReferrer(html) {
+  const values = headMetas(html)
+    .filter((a) => (a.name || '').trim().toLowerCase() === 'referrer' && (a.content || '').trim())
+    .map((a) => { const v = a.content.trim().toLowerCase(); return LEGACY_REFERRER[v] || v; });
+  return values.filter((v) => REFERRER_TOKENS.includes(v)).at(-1) || values.at(-1) || null;
+}
 
 // Referrer-Policy that still sends full URLs cross-origin. Browsers use the last token they recognise
 // (W3C Referrer Policy 11.1), so 'no-referrer, unsafe-url' leaks. An unrecognised value is not a leak claim.
@@ -455,7 +507,7 @@ export async function scanWeb(domain) {
   // a slow host could push the scan past the platform's 120 s limit. Findings keep their order.
   const upgradeP = (async (out) => {
     try {
-      const r = await httpUpgrade(host);
+      const r = await upgradeCheck(host);
       // A rate-limit or error answer says nothing about whether HTTP would have redirected.
       out.push(!r.upgraded && refusedScan(r.status)
         ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', `Plain HTTP answered ${r.status}, so the redirect could not be checked right now.`, null, 0)
@@ -490,7 +542,12 @@ export async function scanWeb(domain) {
   const headersP = !cert ? [] : (async (out) => {
     try {
       const r = await get(`https://${host}/`, { redirect: 'follow' });
-      r.body?.cancel().catch(() => {}); // only the headers are needed
+      // Only the headers are needed, unless the CSP or Referrer-Policy header is missing: browsers also honour
+      // both when set in <meta> tags in the page's head, so the start of an HTML page is read for them.
+      // A header, when sent, is what is judged.
+      const meta = (!r.headers.get('content-security-policy') || !r.headers.get('referrer-policy')) && r.status >= 200 && r.status < 300 && /html/i.test(r.headers.get('content-type') || '')
+        ? await readCapped(r, 65536).then((html) => ({ 'content-security-policy': metaCsp(html), 'referrer-policy': metaReferrer(html) }), () => ({}))
+        : (r.body?.cancel().catch(() => {}), {});
       // A bot-protection, rate-limit or error page is not the site: its missing headers would be false fails.
       if (r.status === 403 || refusedScan(r.status)) throw new Error(`HTTP ${r.status}`);
       const h = r.headers;
@@ -507,7 +564,7 @@ export async function scanWeb(domain) {
       facts.server = h.get('server') || null;
       facts.poweredBy = h.get('x-powered-by') || null;
       for (const [name, label, risk, fix, w] of HEADER_CHECKS) {
-        const v = h.get(name);
+        const v = h.get(name) || meta[name] || null;
         if (name === 'strict-transport-security' && v) { out.push(hstsFinding(v, label, w, { plain: Boolean(downgrade) })); continue; }
         if (name === 'content-security-policy' && !v && h.get('content-security-policy-report-only')) {
           out.push(finding(`web.h.${name}`, label, 'warn', 'CSP is report-only, so nothing is blocked yet.', 'Enforce the policy once reports are clean.', w));
@@ -541,7 +598,7 @@ export async function scanWeb(domain) {
           out.push(finding(`web.h.${name}`, label, 'warn', `Referrer-Policy is ${referrerPolicyLeaks(v)}, which still sends full page URLs to other HTTPS sites.`, fix, w));
           continue;
         }
-        out.push(v ? finding(`web.h.${name}`, label, 'pass', 'Present.', null, w) : finding(`web.h.${name}`, label, w >= 2 ? 'fail' : 'warn', risk, fix, w));
+        out.push(v ? finding(`web.h.${name}`, label, 'pass', h.get(name) ? 'Present.' : 'Present (in a <meta> tag on the home page).', null, w) : finding(`web.h.${name}`, label, w >= 2 ? 'fail' : 'warn', risk, fix, w));
       }
       const frame = framingRestricted(h.get('x-frame-options'), h.get('content-security-policy'));
       out.push(frame ? finding('web.h.frame', 'Clickjacking protection', 'pass', 'Framing is restricted.', null, 1)

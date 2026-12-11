@@ -232,6 +232,19 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://a.com/') }) }), { upgraded: false, status: 301 });
   await assert.rejects(httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://evil.internal/') }) }));
 
+  // A site that serves crawlers (a user agent with a link) over plain HTTP but redirects visitors
+  // (duckduckgo.com, seen live) passes; one that answers 200 to both still warns; non-2xx is not re-asked.
+  const { upgradeCheck } = await import('../src/scan/web.js');
+  const uas = [];
+  const byUa = (crawler, visitor) => async (u, { ua } = {}) => { uas.push(ua ?? 'default'); return ua ? visitor : crawler; };
+  assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(200), res(301, 'https://a.com/')) }), { upgraded: true, status: 301 });
+  assert.deepEqual(uas, ['default', 'GNOSIS-ExposureScan/0.1 (passive public checks)']);
+  assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(200), res(200)) }), { upgraded: false, status: 200 });
+  uas.length = 0;
+  assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(403), res(301, 'https://a.com/')) }), { upgraded: false, status: 403 });
+  assert.deepEqual(uas, ['default']);
+  assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: async (u, o) => { if (o) throw new Error('reset'); return res(200); } }), { upgraded: false, status: 200 });
+
   assert.equal(revealsVersion('nginx/1.18.0'), true);
   assert.equal(revealsVersion('Microsoft-IIS/10.0'), true);
   assert.equal(revealsVersion('ECS (dcb/7F84)'), false);
@@ -247,9 +260,44 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.equal(revealsVersion('Apache/2.4.6.1'), true);
 });
 
+test('metaCsp: a CSP set in a <meta http-equiv> tag in the head counts, like the header', async () => {
+  const { metaCsp, cspRestrictsScripts } = await import('../src/scan/web.js');
+  // Attribute order, quoting, case and entities (&#39; is how many generators write 'self').
+  assert.equal(metaCsp('<html><head><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src &#39;self&#39;; script-src &#x27;self&#x27; &amp;"></head><body>'), "default-src 'self'; script-src 'self' &");
+  assert.equal(metaCsp(`<head><META content='script-src "self"' HTTP-EQUIV=content-security-policy /></head>`), 'script-src "self"');
+  assert.ok(cspRestrictsScripts(metaCsp('<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">')));
+  // Several tags are all enforced, so they join like several headers.
+  assert.equal(metaCsp('<head><meta http-equiv="Content-Security-Policy" content="img-src *"><meta http-equiv="Content-Security-Policy" content="script-src \'self\'"></head>'), "img-src *, script-src 'self'");
+  // Not a policy: commented out, inside a script, in the body, report-only (meta report-only is ignored), empty.
+  assert.equal(metaCsp('<head><!-- <meta http-equiv="Content-Security-Policy" content="default-src *"> --></head>'), null);
+  assert.equal(metaCsp('<head><script>var t = "<meta http-equiv=Content-Security-Policy content=a>";</script></head>'), null);
+  assert.equal(metaCsp('<head></head><body><meta http-equiv="Content-Security-Policy" content="default-src \'self\'"></body>'), null);
+  assert.equal(metaCsp('<head><meta http-equiv="Content-Security-Policy-Report-Only" content="default-src \'self\'"><meta http-equiv="Content-Security-Policy" content=" "></head>'), null);
+  assert.equal(metaCsp(''), null);
+  assert.equal(metaCsp(undefined), null);
+});
+
+test('metaReferrer: <meta name="referrer"> sets the policy like the header; the last known value wins', async () => {
+  const { metaReferrer, referrerPolicyLeaks, referrerPolicyRecognised } = await import('../src/scan/web.js');
+  assert.equal(metaReferrer('<head><meta name="referrer" content="strict-origin-when-cross-origin"></head>'), 'strict-origin-when-cross-origin');
+  assert.equal(metaReferrer("<head><META CONTENT='No-Referrer' NAME=Referrer></head>"), 'no-referrer');
+  // Legacy values map to their policies; 'always' leaks full URLs.
+  assert.equal(metaReferrer('<meta name="referrer" content="never">'), 'no-referrer');
+  assert.equal(metaReferrer('<meta name="referrer" content="default">'), 'strict-origin-when-cross-origin');
+  assert.ok(referrerPolicyLeaks(metaReferrer('<meta name="referrer" content="always">')));
+  // An unknown value is ignored by browsers: a later or earlier known one still applies.
+  assert.equal(metaReferrer('<meta name="referrer" content="origin"><meta name="referrer" content="bogus">'), 'origin');
+  assert.equal(metaReferrer('<meta name="referrer" content="origin"><meta name="referrer" content="same-origin">'), 'same-origin');
+  // Only unknown values: reported as such, so the check says browsers ignore it.
+  assert.equal(referrerPolicyRecognised(metaReferrer('<meta name="referrer" content="bogus">')), false);
+  assert.equal(metaReferrer('<head></head><body><meta name="referrer" content="no-referrer"></body>'), null);
+  assert.equal(metaReferrer('<meta name="description" content="no-referrer">'), null);
+  assert.equal(metaReferrer(''), null);
+});
+
 test('refusedScan: bot-wall, WAF, geo-block and error statuses are not the site', async () => {
   const { refusedScan } = await import('../src/scan/web.js');
-  for (const s of [406, 418, 423, 429, 451, 500, 503]) assert.equal(refusedScan(s), true, String(s));
+  for (const s of [406, 417, 418, 423, 429, 451, 500, 503]) assert.equal(refusedScan(s), true, String(s));
   for (const s of [200, 301, 401, 403, 404, 410]) assert.equal(refusedScan(s), false, String(s));
 });
 
@@ -275,6 +323,24 @@ test('narrative query strips quotes and falls back to the domain name', async ()
   try {
     const r = await scanNarrative('quoteco-test.com', ' “" " ');
     assert.equal(r.facts.query, 'quoteco test');
+  } finally {
+    globalThis.fetch = orig;
+    if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
+  }
+});
+
+test('narrative: GDELT still rate-limiting after the retry stops the other two calls', async () => {
+  const { scanNarrative } = await import('../src/scan/narrative.js');
+  const urls = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (u) => { urls.push(String(u)); return new Response('Please limit requests', { status: 429 }); };
+  const gap = process.env.GNOSIS_GDELT_GAP_MS;
+  process.env.GNOSIS_GDELT_GAP_MS = '0';
+  try {
+    const r = await scanNarrative('ratelimited-test.com', 'Ratelimited Test Org');
+    assert.equal(urls.length, 2); // the article list and its one retry; volume and tone never sent
+    assert.ok(urls.every((u) => /mode=artlist/.test(u)));
+    assert.equal(r.findings.find((f) => f.id === 'nar.available')?.status, 'info');
   } finally {
     globalThis.fetch = orig;
     if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;

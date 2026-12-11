@@ -145,6 +145,9 @@ test('website requests: private IP literals refused; responses become standard R
   const srv = http.createServer((req, res) => {
     if (req.url === '/r') { res.writeHead(301, { location: 'https://x.example/' }); return res.end(); }
     if (req.url === '/empty') { res.writeHead(204); return res.end(); }
+    // Over Node's 16 KB default, as webflow.com's two 8 KB CSP headers are; /huge is past the 64 KB cap.
+    if (req.url === '/big') { res.writeHead(200, { 'x-big': 'a'.repeat(20000) }); return res.end('ok'); }
+    if (req.url === '/huge') { res.writeHead(200, { 'x-big': 'a'.repeat(70000) }); return res.end('ok'); }
     if (req.url === '/slow') { res.writeHead(200); res.write('a'); return; } // never ends
     res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['a=1', 'b=2'] }); res.end('Contact: mailto:s@x.com\n');
   });
@@ -160,6 +163,8 @@ test('website requests: private IP literals refused; responses become standard R
     assert.equal(redir.status, 301);
     assert.equal(redir.headers.get('location'), 'https://x.example/');
     assert.equal((await request(`${base}/empty`, { lookup: anyLookup })).body, null);
+    assert.equal((await request(`${base}/big`, { lookup: anyLookup })).status, 200);
+    await assert.rejects(request(`${base}/huge`, { lookup: anyLookup }), /Header overflow/i);
     const slow = await request(`${base}/slow`, { lookup: anyLookup, timeoutMs: 300 });
     await assert.rejects(slow.text());
   } finally { srv.closeAllConnections?.(); srv.close(); }
