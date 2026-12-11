@@ -133,6 +133,20 @@ test('securityTxtStatus needs Contact and flags a past Expires (RFC 9116)', asyn
   assert.equal(securityTxtStatus('Contact: mailto:s@x.com\n', now, 'text/html'), 'ok', 'plain file mislabeled as HTML still counts');
 });
 
+test('securityTxtHomeHost: security.txt is also looked for where the home page leads, inside the domain', async () => {
+  const { securityTxtHomeHost } = await import('../src/scan/web.js');
+  // lufthansa.com (seen live): the apex has no file, the home page redirects to www, which publishes one.
+  assert.equal(securityTxtHomeHost('lufthansa.com', 'lufthansa.com', 'https://www.lufthansa.com/'), 'www.lufthansa.com');
+  assert.equal(securityTxtHomeHost('Example.com', 'example.com', 'https://Shop.Example.com/en/'), 'shop.example.com');
+  assert.equal(securityTxtHomeHost('example.com', 'www.example.com', 'https://example.com/'), 'example.com', 'scanned on www, home on the apex');
+  assert.equal(securityTxtHomeHost('example.com', 'example.com', 'https://example.com/home'), null, 'same host: nothing new to ask');
+  assert.equal(securityTxtHomeHost('example.com', 'example.com', 'https://parent-brand.com/'), null, "another company's file does not count");
+  assert.equal(securityTxtHomeHost('example.com', 'example.com', 'https://notexample.com/'), null, 'suffix match needs a dot');
+  assert.equal(securityTxtHomeHost('example.com', 'example.com', 'http://www.example.com/'), null, 'plain HTTP is not where security.txt is read');
+  assert.equal(securityTxtHomeHost('example.com', 'example.com', null), null, 'home page not read');
+  assert.equal(securityTxtHomeHost('example.com', 'example.com', 'not a url'), null);
+});
+
 test('a hung scan section is cut off and reported, not left holding the request', async () => {
   const { settle } = await import('../src/scan/index.js');
   const t = Date.now();
