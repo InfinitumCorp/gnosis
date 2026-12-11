@@ -104,10 +104,15 @@ function certInfoOnce(host, port, extra) {
   });
 }
 
+// Response headers accepted per request. Node's default (16 KB) is below what browsers take (Chrome about
+// 256 KB): webflow.com answers security.txt with two 8 KB CSP headers (16.5 KB in all), which Node refused
+// as 'Header overflow' although the file is served. 64 KB still bounds what a hostile host can send.
+export const MAX_HEADER_BYTES = 65536;
+
 // One GET without following redirects, as a standard Response. Uses node:http(s) rather than fetch() so
 // the connection goes through publicLookup: a name that re-resolves to a private address after
 // assertPublicHost (DNS rebinding) is refused at connect time. The timer covers headers and body.
-export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA } = {}) {
+export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA, maxHeaderSize = MAX_HEADER_BYTES } = {}) {
   const u = new URL(url);
   const mod = u.protocol === 'https:' ? https : u.protocol === 'http:' ? http : null;
   if (!mod) return Promise.reject(new Error('unsupported protocol'));
@@ -116,7 +121,7 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA
   if (lookup === publicLookup && net.isIP(literal) && !isPublicAddress(literal)) return Promise.reject(Object.assign(new Error('resolves to a non-public address'), { code: 'ENOTPUBLIC' }));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), timeoutMs);
-    const req = mod.request(u, { method: 'GET', agent: false, lookup, headers: { 'user-agent': ua, accept: 'text/html,*/*' } }, (res) => {
+    const req = mod.request(u, { method: 'GET', agent: false, lookup, maxHeaderSize, headers: { 'user-agent': ua, accept: 'text/html,*/*' } }, (res) => {
       res.on('close', () => clearTimeout(timer));
       try {
         const headers = new Headers();
