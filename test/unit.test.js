@@ -918,6 +918,37 @@ test('certInfoRetry: a transient timeout or reset on 443 is tried once more; a r
   assert.equal(f.calls(), 1);
 });
 
+test('get (follow): a redirect hop that timed out or was reset is tried once more per call; other errors are not', async () => {
+  const { get } = await import('../src/scan/web.js');
+  const ok = (status, location) => new Response(null, { status, headers: location ? { location } : {} });
+  const timeout = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  const script = (steps) => { const seen = []; const f = async (u) => { seen.push(u); const s = steps.shift(); if (s instanceof Error) throw s; return s; }; f.seen = seen; return f; };
+  const opts = (fetchHop) => ({ redirect: 'follow', fetchHop, checkHost: async () => {} });
+  // Seen live: mail.ru -> login.vk.ru, the login hop drops a connection now and then (home page was 'timed out').
+  let f = script([ok(302, 'https://login.example.net/'), timeout(), ok(200)]);
+  const r = await get('https://example.com/', opts(f));
+  assert.equal(r.status, 200);
+  assert.equal(r.finalUrl, 'https://login.example.net/');
+  assert.deepEqual(f.seen, ['https://example.com/', 'https://login.example.net/', 'https://login.example.net/']);
+  f = script([Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), ok(200)]);
+  assert.equal((await get('https://example.com/', opts(f))).status, 200);
+  // Only one retry per call, so a dead host cannot hold the web section past its budget.
+  f = script([timeout(), ok(302, '/next'), timeout(), ok(200)]);
+  await assert.rejects(get('https://example.com/', opts(f)), { name: 'TimeoutError' });
+  assert.equal(f.seen.length, 3);
+  // A refusal or certificate error is a real answer: no second try.
+  f = script([Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), ok(200)]);
+  await assert.rejects(get('https://example.com/', opts(f)), /ECONNREFUSED/);
+  assert.equal(f.seen.length, 1);
+  f = script([Object.assign(new Error('cert expired'), { code: 'CERT_HAS_EXPIRED' }), ok(200)]);
+  await assert.rejects(get('https://example.com/', opts(f)), /cert expired/);
+  assert.equal(f.seen.length, 1);
+  // Without 'follow' (the plain-HTTP upgrade check) nothing changes: one request, no retry.
+  f = script([timeout(), ok(200)]);
+  await assert.rejects(get('http://example.com/', { fetchHop: f }), { name: 'TimeoutError' });
+  assert.equal(f.seen.length, 1);
+});
+
 test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 443-only timeout is a fail', async () => {
   const { noHttpsFinding } = await import('../src/scan/web.js');
   const both = noHttpsFinding('timed out', 'timed out');

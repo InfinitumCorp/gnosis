@@ -133,14 +133,23 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup } = {}) 
   });
 }
 
-async function get(url, { redirect = 'manual' } = {}) {
-  if (redirect !== 'follow') return request(url);
+// With redirect 'follow', a hop that timed out or was reset is tried once more (once per call, so the
+// worst case stays within the web section's budget): seen live, a login hop in a redirect chain
+// (mail.ru -> login.vk.ru) drops about one connection in three, which left the home page unread and its
+// headers ungraded (no seal) although every browser gets through.
+export async function get(url, { redirect = 'manual', fetchHop = request, checkHost = assertPublicHost, retries = 1 } = {}) {
+  if (redirect !== 'follow') return fetchHop(url);
   // Follow redirects by hand so every hop is checked against private address space (SSRF guard).
   let u = new URL(url);
   for (let hop = 0; hop < 5; hop++) {
     if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('unsupported redirect');
-    await assertPublicHost(u.hostname);
-    const r = await request(u.href);
+    await checkHost(u.hostname);
+    let r;
+    for (;;) {
+      try { r = await fetchHop(u.href); break; } catch (e) {
+        if (retries-- <= 0 || !['timed out', 'connection reset'].includes(tlsReason(e))) throw e;
+      }
+    }
     const loc = r.headers.get('location');
     if (r.status >= 300 && r.status < 400 && loc) { r.body?.cancel().catch(() => {}); u = new URL(loc, u); continue; }
     r.finalUrl = u.href; // a constructed Response has no url of its own
