@@ -293,6 +293,9 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.equal(botChallenge(H({ 'x-amzn-waf-action': 'captcha' })), 'AWS WAF');
   assert.equal(botChallenge(H({ server: 'cloudflare', 'x-amzn-requestid': '1' }), '<html></html>'), null);
   assert.equal(botChallenge(null, null), null);
+  assert.equal(botChallenge(H({ 'set-cookie': 'qrator_jsr=v2.0.1797025877.561; Max-Age=300; Path=/' })), 'Qrator');
+  assert.equal(botChallenge(H({}), '<html><head><script src="/__qrator/qauth.js"></script></head><body></body></html>'), 'Qrator');
+  assert.equal(botChallenge(H({ server: 'QRATOR', 'set-cookie': 'session=1' }), '<html><body>shop</body></html>'), null, 'a page passed by Qrator is the site');
   assert.equal(botCheckText('Imperva'), 'an Imperva bot check');
   assert.equal(botCheckText('AWS WAF'), 'an AWS WAF bot check');
   assert.equal(botCheckText('Cloudflare'), 'a Cloudflare bot check');

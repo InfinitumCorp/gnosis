@@ -240,6 +240,9 @@ export function botChallenge(headers, html = '') {
   const h = (k) => String(headers?.get?.(k) || '');
   if (/challenge/i.test(h('cf-mitigated'))) return 'Cloudflare';
   if (/^(challenge|captcha)$/i.test(h('x-amzn-waf-action').trim())) return 'AWS WAF';
+  // Qrator answers its JavaScript check with 401, an empty page loading /__qrator/qauth.js and a
+  // qrator_jsr cookie (seen live: qrator.net graded D on that page's missing headers).
+  if (/(?:^|[\s,;])qrator_jsr=/i.test(h('set-cookie')) || /\/__qrator\/qauth/i.test(String(html || '').slice(0, 65536))) return 'Qrator';
   const page = String(html || '').slice(0, 65536);
   // Normal Imperva pages also load an /_Incapsula_Resource script; only the block page frames its incident
   // page (SWUDNSAI) or names an incident ID, and the JavaScript challenge is a tiny page whose empty body
