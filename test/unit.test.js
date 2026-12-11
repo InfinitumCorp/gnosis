@@ -228,6 +228,16 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(308, 'HTTPS://a.com/') }) }), { upgraded: true, status: 308 });
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(302, '/login') }) }), { upgraded: false, status: 302 });
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(200) }) }), { upgraded: false, status: 200 });
+  // get() names a loop back to a URL already asked (2gis.ru: a 307 to itself, seen live); a long chain of
+  // new URLs is still 'too many redirects'.
+  const { get } = await import('../src/scan/web.js');
+  const ok = async () => {};
+  await assert.rejects(get('https://a.com/x', { redirect: 'follow', checkHost: ok, fetchHop: async (u) => res(307, u) }), /redirects in a loop/);
+  await assert.rejects(get('https://a.com/', { redirect: 'follow', checkHost: ok, fetchHop: site({ 'https://a.com/': res(302, '/b'), 'https://a.com/b': res(302, 'https://a.com/') }) }), /redirects in a loop/);
+  let n = 0;
+  await assert.rejects(get('https://a.com/', { redirect: 'follow', checkHost: ok, fetchHop: async () => res(307, `https://a.com/?rr=${++n}`) }), /too many redirects/);
+  const done = await get('https://a.com/', { redirect: 'follow', checkHost: ok, fetchHop: site({ 'https://a.com/': res(301, 'https://www.a.com/'), 'https://www.a.com/': res(200) }) });
+  assert.equal(done.finalUrl, 'https://www.a.com/');
   // redirect loop is bounded; private next hop rejects
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://a.com/') }) }), { upgraded: false, status: 301 });
   await assert.rejects(httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://evil.internal/') }) }));

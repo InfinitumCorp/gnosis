@@ -156,7 +156,12 @@ export async function get(url, { redirect = 'manual', fetchHop = request, checkH
   if (redirect !== 'follow') return fetchHop(url);
   // Follow redirects by hand so every hop is checked against private address space (SSRF guard).
   let u = new URL(url);
+  const seen = new Set();
   for (let hop = 0; hop < 5; hop++) {
+    // A hop back to a URL already asked is a loop, not a long chain: seen live with cookie-based bot checks
+    // (2gis.ru answers security.txt with a 307 to itself), so the report says what happened.
+    if (seen.has(u.href)) throw new Error('it redirects in a loop, as cookie-based bot checks do');
+    seen.add(u.href);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('unsupported redirect');
     await checkHost(u.hostname);
     let r;
