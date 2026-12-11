@@ -5,7 +5,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import net from 'node:net';
-import { assertPublicHost, finding, isPublicAddress, publicLookup, UA, withTimeout } from './util.js';
+import { assertPublicHost, finding, isPublicAddress, publicLookup, UA, UA_NO_LINK, withTimeout } from './util.js';
 
 // Facts from a peer certificate. Never throws: a hostile server controls these fields, and an exception
 // inside the TLS connect callback would escape every try/catch and crash the process.
@@ -107,7 +107,7 @@ function certInfoOnce(host, port, extra) {
 // One GET without following redirects, as a standard Response. Uses node:http(s) rather than fetch() so
 // the connection goes through publicLookup: a name that re-resolves to a private address after
 // assertPublicHost (DNS rebinding) is refused at connect time. The timer covers headers and body.
-export function request(url, { timeoutMs = 10000, lookup = publicLookup } = {}) {
+export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA } = {}) {
   const u = new URL(url);
   const mod = u.protocol === 'https:' ? https : u.protocol === 'http:' ? http : null;
   if (!mod) return Promise.reject(new Error('unsupported protocol'));
@@ -116,7 +116,7 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup } = {}) 
   if (lookup === publicLookup && net.isIP(literal) && !isPublicAddress(literal)) return Promise.reject(Object.assign(new Error('resolves to a non-public address'), { code: 'ENOTPUBLIC' }));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), timeoutMs);
-    const req = mod.request(u, { method: 'GET', agent: false, lookup, headers: { 'user-agent': UA, accept: 'text/html,*/*' } }, (res) => {
+    const req = mod.request(u, { method: 'GET', agent: false, lookup, headers: { 'user-agent': ua, accept: 'text/html,*/*' } }, (res) => {
       res.on('close', () => clearTimeout(timer));
       try {
         const headers = new Headers();
@@ -193,6 +193,16 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
     u = next;
   }
   return { upgraded: false, status: first };
+}
+
+// The HTTP->HTTPS check as visitors see it. A plain-HTTP 2xx is asked once more without the contact link
+// in the user agent: sites that serve crawlers over plain HTTP (duckduckgo.com) still redirect visitors,
+// and that redirect is what counts. Only an upgrade on the second try changes the answer.
+export async function upgradeCheck(domain, { fetchHop = request, checkHost } = {}) {
+  const r = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u), checkHost });
+  if (r.upgraded || r.status < 200 || r.status >= 300) return r;
+  const again = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u, { ua: UA_NO_LINK }), checkHost }).catch(() => null);
+  return again?.upgraded ? again : r;
 }
 
 // A Server / X-Powered-By value that names a software version (nginx/1.18.0, Microsoft-IIS/10.0, PHP/8.1),
@@ -455,7 +465,7 @@ export async function scanWeb(domain) {
   // a slow host could push the scan past the platform's 120 s limit. Findings keep their order.
   const upgradeP = (async (out) => {
     try {
-      const r = await httpUpgrade(host);
+      const r = await upgradeCheck(host);
       // A rate-limit or error answer says nothing about whether HTTP would have redirected.
       out.push(!r.upgraded && refusedScan(r.status)
         ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', `Plain HTTP answered ${r.status}, so the redirect could not be checked right now.`, null, 0)

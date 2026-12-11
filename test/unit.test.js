@@ -232,6 +232,19 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://a.com/') }) }), { upgraded: false, status: 301 });
   await assert.rejects(httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://evil.internal/') }) }));
 
+  // A site that serves crawlers (a user agent with a link) over plain HTTP but redirects visitors
+  // (duckduckgo.com, seen live) passes; one that answers 200 to both still warns; non-2xx is not re-asked.
+  const { upgradeCheck } = await import('../src/scan/web.js');
+  const uas = [];
+  const byUa = (crawler, visitor) => async (u, { ua } = {}) => { uas.push(ua ?? 'default'); return ua ? visitor : crawler; };
+  assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(200), res(301, 'https://a.com/')) }), { upgraded: true, status: 301 });
+  assert.deepEqual(uas, ['default', 'GNOSIS-ExposureScan/0.1 (passive public checks)']);
+  assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(200), res(200)) }), { upgraded: false, status: 200 });
+  uas.length = 0;
+  assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(403), res(301, 'https://a.com/')) }), { upgraded: false, status: 403 });
+  assert.deepEqual(uas, ['default']);
+  assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: async (u, o) => { if (o) throw new Error('reset'); return res(200); } }), { upgraded: false, status: 200 });
+
   assert.equal(revealsVersion('nginx/1.18.0'), true);
   assert.equal(revealsVersion('Microsoft-IIS/10.0'), true);
   assert.equal(revealsVersion('ECS (dcb/7F84)'), false);

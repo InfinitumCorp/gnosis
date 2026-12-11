@@ -5,6 +5,10 @@ import net from 'node:net';
 import { domainToASCII } from 'node:url';
 
 export const UA = 'GNOSIS-ExposureScan/0.1 (+https://infinitumcorporation.ai; passive public checks)';
+// The same name without the contact link. Some sites treat any user agent carrying a URL as a search
+// crawler and serve it plain HTTP (seen live: http://duckduckgo.com/ answers 200 to crawlers, 301 to
+// https:// for everyone else), so the HTTP->HTTPS check asks once more with this before it warns.
+export const UA_NO_LINK = 'GNOSIS-ExposureScan/0.1 (passive public checks)';
 
 // A registrable hostname: letters, digits, hyphens, dots; at least one dot; no IP literals.
 const HOST = /^(?=.{4,253}$)(?!-)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}[a-z0-9]$/;
