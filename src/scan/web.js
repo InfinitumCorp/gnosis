@@ -125,7 +125,7 @@ export const MAX_HEADER_BYTES = 65536;
 // One GET without following redirects, as a standard Response. Uses node:http(s) rather than fetch() so
 // the connection goes through publicLookup: a name that re-resolves to a private address after
 // assertPublicHost (DNS rebinding) is refused at connect time. The timer covers headers and body.
-export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA, maxHeaderSize = MAX_HEADER_BYTES } = {}) {
+export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA, maxHeaderSize = MAX_HEADER_BYTES, cookie = '' } = {}) {
   const u = new URL(url);
   const mod = u.protocol === 'https:' ? https : u.protocol === 'http:' ? http : null;
   if (!mod) return Promise.reject(new Error('unsupported protocol'));
@@ -138,7 +138,7 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA
     // 'Connection: close', which some anti-DDoS front ends never answer (seen live: mts.ru and beeline.ru took
     // the TLS handshake, then stalled until the timeout, so their headers went ungraded). With no agent to
     // return it to, the socket is still closed once the response is done.
-    const req = mod.request(u, { method: 'GET', agent: false, lookup, maxHeaderSize, ...(mod === https ? { ecdhCurve: TLS_GROUPS } : {}), headers: { 'user-agent': ua, accept: 'text/html,*/*', connection: 'keep-alive' } }, (res) => {
+    const req = mod.request(u, { method: 'GET', agent: false, lookup, maxHeaderSize, ...(mod === https ? { ecdhCurve: TLS_GROUPS } : {}), headers: { 'user-agent': ua, accept: 'text/html,*/*', connection: 'keep-alive', ...(cookie ? { cookie } : {}) } }, (res) => {
       res.on('close', () => clearTimeout(timer));
       try {
         const headers = new Headers();
@@ -155,6 +155,52 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA
   });
 }
 
+// Cookies set along one redirect chain, sent back on its later hops as a browser does. Cookie-based bot
+// checks answer a cookie-less client with a redirect that sets a cookie (seen live: 2gis.ru answers
+// security.txt with a 307 to itself plus Set-Cookie; with the cookie it answers the real 404), so without
+// this the file went unread. Lives for one get() call only. Domain (RFC 6265 5.2.3, 5.3), Secure and
+// Max-Age/Expires deletion are honoured; Path is not (a chain stays on a few pages). Bounded in size.
+export function cookieJar() {
+  const jar = new Map(); // `${domain}|${name}` -> { name, value, domain, hostOnly, secure }
+  return {
+    take(url, setCookies) {
+      const host = url.hostname.toLowerCase();
+      for (const line of setCookies || []) {
+        const [pair, ...attrs] = String(line).split(';');
+        const eq = pair.indexOf('=');
+        const name = (eq < 0 ? '' : pair.slice(0, eq)).trim();
+        const value = (eq < 0 ? pair : pair.slice(eq + 1)).trim();
+        if (!name || name.length + value.length > 4096) continue;
+        let domain = host, hostOnly = true, secure = false, expired = false;
+        for (const a of attrs) {
+          const i = a.indexOf('=');
+          const k = (i < 0 ? a : a.slice(0, i)).trim().toLowerCase();
+          const v = i < 0 ? '' : a.slice(i + 1).trim();
+          if (k === 'domain' && v) {
+            const d = v.replace(/^\./, '').toLowerCase();
+            // Not this host's domain, or a bare top-level domain: the cookie is ignored, as browsers do.
+            if (!d.includes('.') || (host !== d && !host.endsWith(`.${d}`))) { domain = null; break; }
+            domain = d; hostOnly = false;
+          } else if (k === 'secure') secure = true;
+          else if (k === 'max-age' && /^-?\d+$/.test(v)) expired = Number(v) <= 0;
+          else if (k === 'expires' && !attrs.some((x) => /^\s*max-age\s*=/i.test(x))) { const t = Date.parse(v); expired = !Number.isNaN(t) && t <= Date.now(); }
+        }
+        if (!domain) continue;
+        const key = `${domain}|${name}`;
+        if (expired) { jar.delete(key); continue; }
+        if (!jar.has(key) && jar.size >= 50) continue;
+        jar.set(key, { name, value, domain, hostOnly, secure });
+      }
+    },
+    header(url) {
+      const host = url.hostname.toLowerCase();
+      return [...jar.values()]
+        .filter((c) => (c.hostOnly ? host === c.domain : host === c.domain || host.endsWith(`.${c.domain}`)) && (!c.secure || url.protocol === 'https:'))
+        .map((c) => `${c.name}=${c.value}`).join('; ');
+    },
+  };
+}
+
 // With redirect 'follow', a hop that timed out or was reset is tried once more (once per call, so the
 // worst case stays within the web section's budget): seen live, a login hop in a redirect chain
 // (mail.ru -> login.vk.ru) drops about one connection in three, which left the home page unread and its
@@ -164,19 +210,24 @@ export async function get(url, { redirect = 'manual', fetchHop = request, checkH
   // Follow redirects by hand so every hop is checked against private address space (SSRF guard).
   let u = new URL(url);
   const seen = new Set();
+  const jar = cookieJar();
   for (let hop = 0; hop < 5; hop++) {
-    // A hop back to a URL already asked is a loop, not a long chain: seen live with cookie-based bot checks
-    // (2gis.ru answers security.txt with a 307 to itself), so the report says what happened.
-    if (seen.has(u.href)) throw new Error('it redirects in a loop, as cookie-based bot checks do');
-    seen.add(u.href);
+    const cookie = jar.header(u);
+    // A hop back to a URL already asked with the same cookies is a loop, not a long chain (a cookie-based
+    // bot check that never accepts this client), so the report says what happened. Asked again with a new
+    // cookie, as a browser would, the same URL is a new request.
+    const key = `${u.href} ${cookie}`;
+    if (seen.has(key)) throw new Error('it redirects in a loop, as cookie-based bot checks do');
+    seen.add(key);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('unsupported redirect');
     await checkHost(u.hostname);
     let r;
     for (;;) {
-      try { r = await fetchHop(u.href); break; } catch (e) {
+      try { r = await fetchHop(u.href, cookie ? { cookie } : undefined); break; } catch (e) {
         if (retries-- <= 0 || !['timed out', 'connection reset'].includes(tlsReason(e))) throw e;
       }
     }
+    jar.take(u, r.headers.getSetCookie?.() || []);
     const loc = r.headers.get('location');
     if (r.status >= 300 && r.status < 400 && loc) { r.body?.cancel().catch(() => {}); u = new URL(loc, u); continue; }
     r.finalUrl = u.href; // a constructed Response has no url of its own

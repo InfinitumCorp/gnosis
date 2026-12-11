@@ -236,6 +236,17 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   await assert.rejects(get('https://a.com/', { redirect: 'follow', checkHost: ok, fetchHop: site({ 'https://a.com/': res(302, '/b'), 'https://a.com/b': res(302, 'https://a.com/') }) }), /redirects in a loop/);
   let n = 0;
   await assert.rejects(get('https://a.com/', { redirect: 'follow', checkHost: ok, fetchHop: async () => res(307, `https://a.com/?rr=${++n}`) }), /too many redirects/);
+  // A cookie-based bot check (2gis.ru, seen live): a 307 to itself that sets a cookie answers the real page
+  // once the cookie is sent back; the same URL asked again with the same cookies is still a loop.
+  const asked = [];
+  const bounce = async (u, o) => {
+    asked.push(o?.cookie || '');
+    return o?.cookie === 'spid=1' ? res(404) : { ...res(307, u), headers: new Headers([['location', u], ['set-cookie', 'spid=1; Path=/; Secure']]) };
+  };
+  assert.equal((await get('https://a.com/.well-known/security.txt', { redirect: 'follow', checkHost: ok, fetchHop: bounce })).status, 404);
+  assert.deepEqual(asked, ['', 'spid=1']);
+  const sticky = async (u) => ({ ...res(307, u), headers: new Headers([['location', u], ['set-cookie', 'spid=1']]) });
+  await assert.rejects(get('https://a.com/x', { redirect: 'follow', checkHost: ok, fetchHop: sticky }), /redirects in a loop/);
   const done = await get('https://a.com/', { redirect: 'follow', checkHost: ok, fetchHop: site({ 'https://a.com/': res(301, 'https://www.a.com/'), 'https://www.a.com/': res(200) }) });
   assert.equal(done.finalUrl, 'https://www.a.com/');
   // redirect loop is bounded; private next hop rejects
@@ -1286,4 +1297,32 @@ test('skipReason: plain words for a skipped website instead of the raw resolver 
   assert.equal(skipReason('unknown', 'a.com', { code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN a.com' }), 'the DNS lookup did not complete');
   assert.equal(skipReason('unknown', 'a.com', { code: 'ETIMEOUT', message: 'queryA ETIMEOUT a.com' }), 'the DNS lookup timed out');
   assert.doesNotMatch(skipReason('unknown', 'a.com', { code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN a.com' }), /getaddrinfo|EAI_/);
+});
+
+test('cookieJar sends cookies back along a redirect chain as a browser would', async () => {
+  const { cookieJar } = await import('../src/scan/web.js');
+  const jar = cookieJar();
+  const U = (s) => new URL(s);
+  jar.take(U('https://ozon.ru/'), [
+    'abt=1; path=/; domain=.ozon.ru; HttpOnly', // domain cookie: sent to www.ozon.ru too
+    'host=2; Path=/',                           // host-only: ozon.ru alone
+    'sec=3; Secure',                            // never over plain http
+    'evil=4; Domain=other.com',                 // another site's domain: ignored
+    'tld=5; Domain=ru',                         // a bare top-level domain: ignored
+    'gone=6; Max-Age=0',                        // deletion of a cookie never set
+    'noname',                                   // no name: ignored
+  ]);
+  assert.equal(jar.header(U('https://www.ozon.ru/x')), 'abt=1');
+  assert.equal(jar.header(U('https://ozon.ru/')), 'abt=1; host=2; sec=3');
+  assert.equal(jar.header(U('http://ozon.ru/')), 'abt=1; host=2');
+  assert.equal(jar.header(U('https://other.com/')), '');
+  assert.equal(jar.header(U('https://notozon.ru/')), '');
+  // A later Set-Cookie replaces the value; an expired one (Max-Age=0 or a past Expires) deletes it.
+  jar.take(U('https://ozon.ru/'), ['host=9', 'sec=; Expires=Thu, 01 Jan 1970 00:00:00 GMT']);
+  assert.equal(jar.header(U('https://ozon.ru/')), 'abt=1; host=9');
+  jar.take(U('https://www.ozon.ru/'), ['abt=; Domain=ozon.ru; Max-Age=0']);
+  assert.equal(jar.header(U('https://ozon.ru/')), 'host=9');
+  // Bounded: a hostile chain cannot grow it without limit.
+  jar.take(U('https://ozon.ru/'), Array.from({ length: 200 }, (_, i) => `c${i}=x`));
+  assert.ok(jar.header(U('https://ozon.ru/')).split('; ').length <= 50);
 });

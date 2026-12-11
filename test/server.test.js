@@ -156,6 +156,7 @@ test('website requests: private IP literals refused; responses become standard R
     if (req.url === '/huge') { res.writeHead(200, { 'x-big': 'a'.repeat(70000) }); return res.end('ok'); }
     if (req.url === '/slow') { res.writeHead(200); res.write('a'); return; } // never ends
     // Some anti-DDoS front ends never answer 'Connection: close' (mts.ru, beeline.ru, seen live).
+    if (req.url === '/echo-cookie') { res.writeHead(200); return res.end(req.headers.cookie || '-'); }
     if (req.url === '/stall-on-close') { if (/close/i.test(req.headers.connection || '')) return; res.writeHead(200); return res.end('ok'); }
     res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['a=1', 'b=2'] }); res.end('Contact: mailto:s@x.com\n');
   });
@@ -167,6 +168,10 @@ test('website requests: private IP literals refused; responses become standard R
     assert.equal(ok.status, 200);
     assert.equal(ok.headers.get('content-type'), 'text/plain');
     assert.match(await ok.text(), /^Contact:/);
+    // Each Set-Cookie stays separate (the redirect follower's cookie jar reads them), and a cookie is sent back.
+    assert.deepEqual(ok.headers.getSetCookie(), ['a=1', 'b=2']);
+    assert.equal(await (await request(`${base}/echo-cookie`, { lookup: anyLookup, cookie: 'a=1; b=2' })).text(), 'a=1; b=2');
+    assert.equal(await (await request(`${base}/echo-cookie`, { lookup: anyLookup })).text(), '-');
     const redir = await request(`${base}/r`, { lookup: anyLookup });
     assert.equal(redir.status, 301);
     assert.equal(redir.headers.get('location'), 'https://x.example/');
