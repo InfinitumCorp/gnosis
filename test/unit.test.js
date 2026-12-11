@@ -242,13 +242,23 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://a.com/') }) }), { upgraded: false, status: 301 });
   await assert.rejects(httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://evil.internal/') }) }));
 
-  // A site that serves crawlers (a user agent with a link) over plain HTTP but redirects visitors
-  // (duckduckgo.com, seen live) passes; one that answers 200 to both still warns; non-2xx is not re-asked.
+  // A site that serves crawlers or non-browsers over plain HTTP but redirects visitors (duckduckgo.com,
+  // www.google.com, seen live) passes; one that answers 200 to both still warns; 4xx/5xx is not re-asked.
   const { upgradeCheck } = await import('../src/scan/web.js');
+  const { UA_VISITOR } = await import('../src/scan/util.js');
   const uas = [];
   const byUa = (crawler, visitor) => async (u, { ua } = {}) => { uas.push(ua ?? 'default'); return ua ? visitor : crawler; };
   assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(200), res(301, 'https://a.com/')) }), { upgraded: true, status: 301 });
-  assert.deepEqual(uas, ['default', 'GNOSIS-ExposureScan/0.1 (passive public checks)']);
+  assert.deepEqual(uas, ['default', UA_VISITOR]);
+  assert.match(UA_VISITOR, /^Mozilla\/5\.0 .*Chrome\/.*GNOSIS-ExposureScan/);
+  // google.com: http://google.com -> http://www.google.com (200 for non-browsers) is asked again too.
+  const hops = (crawler, visitor) => async (u, { ua } = {}) => (ua ? visitor : crawler)[u];
+  assert.deepEqual(await upgradeCheck('g.com', { checkHost, fetchHop: hops(
+    { 'http://g.com/': res(301, 'http://www.g.com/'), 'http://www.g.com/': res(200) },
+    { 'http://g.com/': res(301, 'http://www.g.com/'), 'http://www.g.com/': res(302, 'https://www.g.com/') }) }), { upgraded: true, status: 301 });
+  assert.deepEqual(await upgradeCheck('g.com', { checkHost, fetchHop: hops(
+    { 'http://g.com/': res(301, 'http://www.g.com/'), 'http://www.g.com/': res(200) },
+    { 'http://g.com/': res(301, 'http://www.g.com/'), 'http://www.g.com/': res(200) }) }), { upgraded: false, status: 301 });
   assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(200), res(200)) }), { upgraded: false, status: 200 });
   uas.length = 0;
   assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(403), res(301, 'https://a.com/')) }), { upgraded: false, status: 403 });

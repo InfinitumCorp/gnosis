@@ -40,9 +40,11 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   `X-Frame-Options: DENY|SAMEORIGIN` (several distinct values block framing when any is DENY, SAMEORIGIN or ALLOWALL, per the HTML spec) or a non-wildcard CSP `frame-ancestors` (which wins over XFO; only the first `frame-ancestors` of a policy counts, as browsers ignore a repeat).
   CAA counts as locked only with an `issue` property (`issuewild` alone covers wildcards only); a critical-flagged property with a tag CAs do not know forbids all issuance (RFC 8659 4.1) and is reported as such.
   `security.txt` counts only with a `Contact:` line that has a value (an empty `Contact:` names nobody, RFC 9116 2.5.3); an HTML page at that path (soft 404) does not. A file that is served with other RFC 9116 fields, or a contact under another name (dropbox.com's `Bug Bounty Contact:`), but no usable `Contact:` line is reported as published without a Contact field (warn, half weight), not as missing.
-  When plain `http://` answers 200 to the scanner, it is asked once more with a user agent that carries no
-  link, because some sites serve crawlers over plain HTTP and redirect everyone else (seen with duckduckgo.com);
-  only a redirect to HTTPS on that second try changes the answer.
+  When plain `http://` ends without reaching HTTPS (a 200, or redirects that stay on `http://`), it is asked
+  once more with a browser-compatible user agent that still names the scanner, because some sites serve
+  crawlers and non-browsers over plain HTTP and redirect visitors (seen with duckduckgo.com and google.com,
+  whose `http://www.google.com/` answers 200 to non-browsers); only a redirect to HTTPS on that second try
+  changes the answer.
   When the home page redirects to another site, an info finding names it (the headers are that site's).
   When `https://` redirects to a plain `http://` page, that downgrade is a fail, and HSTS sent there is
   graded a fail too (browsers ignore HSTS over HTTP, RFC 6797 8.1).
