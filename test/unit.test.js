@@ -329,6 +329,24 @@ test('narrative query strips quotes and falls back to the domain name', async ()
   }
 });
 
+test('narrative: GDELT still rate-limiting after the retry stops the other two calls', async () => {
+  const { scanNarrative } = await import('../src/scan/narrative.js');
+  const urls = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (u) => { urls.push(String(u)); return new Response('Please limit requests', { status: 429 }); };
+  const gap = process.env.GNOSIS_GDELT_GAP_MS;
+  process.env.GNOSIS_GDELT_GAP_MS = '0';
+  try {
+    const r = await scanNarrative('ratelimited-test.com', 'Ratelimited Test Org');
+    assert.equal(urls.length, 2); // the article list and its one retry; volume and tone never sent
+    assert.ok(urls.every((u) => /mode=artlist/.test(u)));
+    assert.equal(r.findings.find((f) => f.id === 'nar.available')?.status, 'info');
+  } finally {
+    globalThis.fetch = orig;
+    if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
+  }
+});
+
 test('SPF redirect= is followed when the record has no all mechanism (RFC 7208 6.1)', async () => {
   assert.equal(spfRedirect('v=spf1 redirect=_spf.Example.com.'), '_spf.example.com');
   assert.equal(spfRedirect('v=spf1 include:x.com -all redirect=_spf.example.com'), null); // all wins, redirect ignored
