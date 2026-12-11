@@ -255,11 +255,17 @@ export async function readCapped(r, max) {
 // Does a plain-HTTP request end up on HTTPS? Follows up to `hops` plain-HTTP redirects (e.g.
 // http://a.com -> http://www.a.com -> https://www.a.com), checking each new host is public.
 // Returns { upgraded, status } where status is the first response's status.
-export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost = assertPublicHost, hops = 4 } = {}) {
+// Cookies set along the way are sent back on later hops, as in get(): a cookie-based bot check on port 80
+// (a 307 to itself plus Set-Cookie, as 2gis.ru does on HTTPS) would otherwise read as 'answered 307
+// without redirecting to HTTPS' although every browser is sent on to https://.
+export async function httpUpgrade(domain, { fetchHop = (u, o) => request(u, o), checkHost = assertPublicHost, hops = 4 } = {}) {
   let u = new URL(`http://${domain}/`), first = null;
+  const jar = cookieJar();
   for (let i = 0; i < hops; i++) {
-    const r = await fetchHop(u.href);
+    const cookie = jar.header(u);
+    const r = await fetchHop(u.href, cookie ? { cookie } : undefined);
     r.body?.cancel?.().catch(() => {});
+    jar.take(u, r.headers.getSetCookie?.() || []);
     first ??= r.status;
     const loc = r.headers.get('location') || '';
     if (!(r.status >= 300 && r.status < 400 && loc)) return { upgraded: false, status: first };
@@ -278,9 +284,9 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
 // serve crawlers or non-browsers over plain HTTP (duckduckgo.com, www.google.com) still redirect visitors,
 // and that redirect is what counts. Only an upgrade on the second try changes the answer.
 export async function upgradeCheck(domain, { fetchHop = request, checkHost } = {}) {
-  const r = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u), checkHost });
+  const r = await httpUpgrade(domain, { fetchHop: (u, o) => fetchHop(u, o), checkHost });
   if (r.upgraded || r.status < 200 || r.status >= 400) return r;
-  const again = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u, { ua: UA_VISITOR }), checkHost }).catch(() => null);
+  const again = await httpUpgrade(domain, { fetchHop: (u, o) => fetchHop(u, { ...o, ua: UA_VISITOR }), checkHost }).catch(() => null);
   return again?.upgraded ? again : r;
 }
 

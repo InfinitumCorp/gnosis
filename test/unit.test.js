@@ -252,6 +252,16 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   // redirect loop is bounded; private next hop rejects
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://a.com/') }) }), { upgraded: false, status: 301 });
   await assert.rejects(httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://evil.internal/') }) }));
+  // A cookie-based bot check on port 80 (a 307 to itself plus Set-Cookie) is followed with the cookie sent
+  // back, as browsers do, so its redirect to HTTPS counts; a Secure cookie is not sent over http://.
+  const sent = [];
+  const plainBounce = async (u, o) => {
+    sent.push(o?.cookie || '');
+    return o?.cookie === 'rr=1' ? res(301, 'https://a.com/')
+      : { ...res(307, u), headers: new Headers([['location', u], ['set-cookie', 'rr=1; Path=/'], ['set-cookie', 'sec=1; Secure']]) };
+  };
+  assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: plainBounce }), { upgraded: true, status: 307 });
+  assert.deepEqual(sent, ['', 'rr=1']);
 
   // A site that serves crawlers or non-browsers over plain HTTP but redirects visitors (duckduckgo.com,
   // www.google.com, seen live) passes; one that answers 200 to both still warns; 4xx/5xx is not re-asked.
