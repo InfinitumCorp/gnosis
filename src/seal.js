@@ -53,6 +53,17 @@ export function issueSeal(scan) {
   return { payload, digest, sig, kid: k.kid, dev: k.dev };
 }
 
+// A seal older than this reads as expired.
+export const STALE_DAYS = 30;
+
+// How long a badge may be cached (seconds). A badge for a valid seal must not outlive the seal: cached for
+// the usual hour, a badge fetched shortly before day 30 kept showing the grade after the seal had expired.
+export function badgeMaxAge(seal, verdict, now = Date.now()) {
+  if (!verdict?.valid || verdict.stale) return 3600;
+  const left = Math.floor((Date.parse(seal?.payload?.scannedAt) + STALE_DAYS * 86400000 - now) / 1000);
+  return Number.isFinite(left) ? Math.max(0, Math.min(3600, left)) : 0;
+}
+
 export function verifySeal(seal) {
   try {
     const k = sealKeys();
@@ -64,7 +75,7 @@ export function verifySeal(seal) {
     const ok = verify(null, body, k.publicKey, Buffer.from(seal.sig, 'base64url'));
     if (!ok) return { valid: false, reason: 'The signature does not match.' };
     const ageDays = (Date.now() - Date.parse(seal.payload.scannedAt)) / 86400000;
-    return { valid: true, stale: ageDays > 30, ageDays: Math.floor(ageDays) };
+    return { valid: true, stale: ageDays > STALE_DAYS, ageDays: Math.floor(ageDays) };
   } catch {
     return { valid: false, reason: 'The seal could not be read.' };
   }
