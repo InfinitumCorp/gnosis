@@ -5,7 +5,7 @@ import { spfVerdict, spfWideRange, spfDuplicateModifier, isSpfRecord, spfRedirec
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
-import { issueSeal, verifySeal, encodeSeal, decodeSeal, canonical } from '../src/seal.js';
+import { issueSeal, verifySeal, encodeSeal, decodeSeal, canonical, badgeMaxAge, STALE_DAYS } from '../src/seal.js';
 import { badgeSvg } from '../src/badge.js';
 import { allow } from '../server.js';
 
@@ -152,6 +152,23 @@ test('Readiness Seal verifies and detects tampering', () => {
   assert.equal(verifySeal(decodeSeal(token.slice(0, Math.floor(token.length / 2)))).reason, 'The seal could not be read.');
   assert.equal(verifySeal({ ...seal, kid: 'deadbeefdeadbeef' }).reason, 'Signed by an unknown key.');
   assert.equal(canonical({ b: 1, a: [2, { d: 1, c: 2 }] }), '{"a":[2,{"c":2,"d":1}],"b":1}');
+});
+
+test('badgeMaxAge: a cached badge never outlives its seal', () => {
+  const now = Date.parse('2026-12-11T12:00:00Z');
+  const at = (msAgo) => ({ payload: { scannedAt: new Date(now - msAgo).toISOString() } });
+  const day = 86400000;
+  // Fresh seal: the usual hour.
+  assert.equal(badgeMaxAge(at(day), { valid: true, stale: false }, now), 3600);
+  // 10 minutes before it expires: cached 10 minutes, not an hour past expiry.
+  assert.equal(badgeMaxAge(at(STALE_DAYS * day - 600000), { valid: true, stale: false }, now), 600);
+  // At or past expiry (verdict not yet stale by rounding): not cached.
+  assert.equal(badgeMaxAge(at(STALE_DAYS * day), { valid: true, stale: false }, now), 0);
+  // Unreadable date on a valid seal: not cached.
+  assert.equal(badgeMaxAge({ payload: { scannedAt: 'junk' } }, { valid: true, stale: false }, now), 0);
+  // Expired or invalid badges do not change: the usual hour.
+  assert.equal(badgeMaxAge(at(40 * day), { valid: true, stale: true }, now), 3600);
+  assert.equal(badgeMaxAge(null, { valid: false }, now), 3600);
 });
 
 test('badge escapes text and marks invalid seals', () => {
@@ -525,6 +542,11 @@ test('tlsReason turns connection errors into short plain reasons', async () => {
   assert.equal(tlsReason({ code: 'EPROTO', message: 'D45E0000:error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure' }), 'TLS handshake failed');
   assert.equal(tlsReason({ code: 'ECONNRESET' }), 'connection reset');
   assert.equal(tlsReason(null), '');
+  // No route from the scanner (IPv6-only site, scanner without IPv6) and a resolver hiccup are not answers.
+  assert.equal(tlsReason({ code: 'ENETUNREACH', message: 'connect ENETUNREACH 2a10:e000:1::12:443' }), 'network unreachable');
+  assert.equal(tlsReason({ code: 'EHOSTUNREACH' }), 'network unreachable');
+  assert.equal(tlsReason({ code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN example.com' }), 'DNS lookup failed');
+  assert.equal(tlsReason({ code: 'ENOTFOUND' }), 'no address');
 });
 
 test('parseMtaStsPolicy reads mode, mx and max_age; rejects invalid policies', async () => {
@@ -560,6 +582,9 @@ test('fetchMtaStsPolicy: 200 + valid policy, non-200/redirect/bad cert are probl
   assert.match((await fetchMtaStsPolicy('a.com', { checkHost: fail(Object.assign(new Error('getaddrinfo ENOTFOUND mta-sts.a.com'), { code: 'ENOTFOUND' })) })).problem, /^mta-sts\.a\.com, where the policy file must be served, has no address$/);
   assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail(Object.assign(new Error('timeout'), { name: 'TimeoutError' })) })).unknown, 'timed out');
   assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail({ code: 'ECONNRESET' }) })).unknown, 'connection reset');
+  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: fail(Object.assign(new Error('getaddrinfo EAI_AGAIN mta-sts.a.com'), { code: 'EAI_AGAIN' })) })).unknown, 'DNS lookup failed');
+  // An IPv6-only policy host scanned from a host without IPv6: our network, not a broken policy.
+  assert.equal((await fetchMtaStsPolicy('a.com', { checkHost: ok, fetchUrl: fail(Object.assign(new Error('connect ENETUNREACH'), { code: 'ENETUNREACH' })) })).unknown, 'network unreachable');
 });
 
 test('mxMatchesPolicy: exact names and one-label wildcards (RFC 8461 4.1)', async () => {
@@ -893,6 +918,37 @@ test('certInfoRetry: a transient timeout or reset on 443 is tried once more; a r
   assert.equal(f.calls(), 1);
 });
 
+test('get (follow): a redirect hop that timed out or was reset is tried once more per call; other errors are not', async () => {
+  const { get } = await import('../src/scan/web.js');
+  const ok = (status, location) => new Response(null, { status, headers: location ? { location } : {} });
+  const timeout = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  const script = (steps) => { const seen = []; const f = async (u) => { seen.push(u); const s = steps.shift(); if (s instanceof Error) throw s; return s; }; f.seen = seen; return f; };
+  const opts = (fetchHop) => ({ redirect: 'follow', fetchHop, checkHost: async () => {} });
+  // Seen live: mail.ru -> login.vk.ru, the login hop drops a connection now and then (home page was 'timed out').
+  let f = script([ok(302, 'https://login.example.net/'), timeout(), ok(200)]);
+  const r = await get('https://example.com/', opts(f));
+  assert.equal(r.status, 200);
+  assert.equal(r.finalUrl, 'https://login.example.net/');
+  assert.deepEqual(f.seen, ['https://example.com/', 'https://login.example.net/', 'https://login.example.net/']);
+  f = script([Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), ok(200)]);
+  assert.equal((await get('https://example.com/', opts(f))).status, 200);
+  // Only one retry per call, so a dead host cannot hold the web section past its budget.
+  f = script([timeout(), ok(302, '/next'), timeout(), ok(200)]);
+  await assert.rejects(get('https://example.com/', opts(f)), { name: 'TimeoutError' });
+  assert.equal(f.seen.length, 3);
+  // A refusal or certificate error is a real answer: no second try.
+  f = script([Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), ok(200)]);
+  await assert.rejects(get('https://example.com/', opts(f)), /ECONNREFUSED/);
+  assert.equal(f.seen.length, 1);
+  f = script([Object.assign(new Error('cert expired'), { code: 'CERT_HAS_EXPIRED' }), ok(200)]);
+  await assert.rejects(get('https://example.com/', opts(f)), /cert expired/);
+  assert.equal(f.seen.length, 1);
+  // Without 'follow' (the plain-HTTP upgrade check) nothing changes: one request, no retry.
+  f = script([timeout(), ok(200)]);
+  await assert.rejects(get('http://example.com/', { fetchHop: f }), { name: 'TimeoutError' });
+  assert.equal(f.seen.length, 1);
+});
+
 test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 443-only timeout is a fail', async () => {
   const { noHttpsFinding } = await import('../src/scan/web.js');
   const both = noHttpsFinding('timed out', 'timed out');
@@ -908,6 +964,14 @@ test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 
   assert.equal(noHttpsFinding('timed out', 'connection reset').status, 'info');
   assert.equal(noHttpsFinding('connection reset', undefined).status, 'fail');
   assert.equal(noHttpsFinding('connection reset', 'connection refused').status, 'fail');
+  // An IPv6-only site scanned from a host without IPv6 (Vercel/Lambda): both ports unreachable is the
+  // scanner's network, not 'No HTTPS service' (before: weight-3 fail). Same for a resolver hiccup.
+  const v6 = noHttpsFinding('network unreachable', 'network unreachable');
+  assert.equal(v6.status, 'info');
+  assert.match(v6.detail, /\(network unreachable\)/);
+  assert.equal(noHttpsFinding('DNS lookup failed', 'timed out').status, 'info');
+  assert.match(noHttpsFinding('DNS lookup failed', 'timed out').detail, /\(DNS lookup failed, timed out\)/);
+  assert.equal(noHttpsFinding('network unreachable', 'connection refused').status, 'fail');
 });
 
 test('summarizeCt: numbered staging and admin hosts (dev2, staging01, db1) are flagged, longer words are not', () => {
@@ -1068,4 +1132,13 @@ test('gdelt: a queued call whose caller has given up is dropped without contacti
     globalThis.fetch = orig;
     if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
   }
+});
+
+test('skipReason: plain words for a skipped website instead of the raw resolver error', async () => {
+  const { skipReason } = await import('../src/scan/web.js');
+  assert.equal(skipReason('none', 'a.com', { code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND a.com' }), 'a.com has no web address (no A or AAAA record)');
+  assert.equal(skipReason('private', 'a.com', new Error('resolves to a non-public address')), 'a.com resolves to a non-public address');
+  assert.equal(skipReason('unknown', 'a.com', { code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN a.com' }), 'the DNS lookup did not complete');
+  assert.equal(skipReason('unknown', 'a.com', { code: 'ETIMEOUT', message: 'queryA ETIMEOUT a.com' }), 'the DNS lookup timed out');
+  assert.doesNotMatch(skipReason('unknown', 'a.com', { code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN a.com' }), /getaddrinfo|EAI_/);
 });

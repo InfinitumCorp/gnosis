@@ -33,7 +33,12 @@ export function tlsReason(e) {
   if (/ECONNREFUSED/.test(t)) return 'connection refused';
   if (/timed out|ETIMEDOUT|TimeoutError/i.test(t)) return 'timed out';
   if (/ECONNRESET|socket hang up|EPIPE/i.test(t)) return 'connection reset';
-  if (/ENOTFOUND|EAI_AGAIN|ENODATA/.test(t)) return 'no address';
+  // No route from the scanner to the host: most often an IPv6-only site scanned from a host without IPv6
+  // (AWS Lambda / Vercel functions have no IPv6 egress). That is the scanner's network, not the site.
+  if (/ENETUNREACH|EHOSTUNREACH|EADDRNOTAVAIL/.test(t)) return 'network unreachable';
+  // EAI_AGAIN is a temporary resolver failure (the lookup did not complete), not an answer of "no address".
+  if (/EAI_AGAIN/.test(t)) return 'DNS lookup failed';
+  if (/ENOTFOUND|ENODATA/.test(t)) return 'no address';
   if (/ENOTPUBLIC/.test(t)) return 'not a public address';
   if (/SSL|TLS|EPROTO|handshake|wrong version/i.test(t)) return 'TLS handshake failed';
   return '';
@@ -61,10 +66,12 @@ export const readFailure = (e) => e?.name === 'TimeoutError' ? 'timed out' : CER
 // answered this scanner: that is a network path problem (scanner blocked or filtered, host down for the
 // moment), not proof that the site has no HTTPS, so it is reported without weight instead of failing the
 // whole section. A refusal is a real answer (nothing listens), and a reset on 443 alone is a broken HTTPS.
-const NO_ANSWER = ['timed out', 'connection reset'];
+// Reasons that say the scanner got no answer (rather than a refusal or a broken handshake from the site).
+const NO_ANSWER = ['timed out', 'connection reset', 'network unreachable', 'DNS lookup failed'];
 export function noHttpsFinding(tlsWhy, httpWhy) {
   if (NO_ANSWER.includes(tlsWhy) && NO_ANSWER.includes(httpWhy)) {
-    return finding('web.tls', 'HTTPS certificate', 'info', 'Neither port 443 nor port 80 answered this scanner (timed out or reset), so HTTPS could not be checked. The site may be down, or blocking or filtering scanners; try again shortly.', null, 0);
+    const why = [...new Set([tlsWhy, httpWhy])].join(', ');
+    return finding('web.tls', 'HTTPS certificate', 'info', `Neither port 443 nor port 80 answered this scanner (${why}), so HTTPS could not be checked. The site may be down, or blocking or filtering scanners; try again shortly.`, null, 0);
   }
   return finding('web.tls', 'HTTPS certificate', 'fail', `No HTTPS service answered on port 443${tlsWhy ? ` (${tlsWhy})` : ''}.`, 'Serve the site over HTTPS with a valid certificate.', 3);
 }
@@ -126,14 +133,23 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup } = {}) 
   });
 }
 
-async function get(url, { redirect = 'manual' } = {}) {
-  if (redirect !== 'follow') return request(url);
+// With redirect 'follow', a hop that timed out or was reset is tried once more (once per call, so the
+// worst case stays within the web section's budget): seen live, a login hop in a redirect chain
+// (mail.ru -> login.vk.ru) drops about one connection in three, which left the home page unread and its
+// headers ungraded (no seal) although every browser gets through.
+export async function get(url, { redirect = 'manual', fetchHop = request, checkHost = assertPublicHost, retries = 1 } = {}) {
+  if (redirect !== 'follow') return fetchHop(url);
   // Follow redirects by hand so every hop is checked against private address space (SSRF guard).
   let u = new URL(url);
   for (let hop = 0; hop < 5; hop++) {
     if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('unsupported redirect');
-    await assertPublicHost(u.hostname);
-    const r = await request(u.href);
+    await checkHost(u.hostname);
+    let r;
+    for (;;) {
+      try { r = await fetchHop(u.href); break; } catch (e) {
+        if (retries-- <= 0 || !['timed out', 'connection reset'].includes(tlsReason(e))) throw e;
+      }
+    }
     const loc = r.headers.get('location');
     if (r.status >= 300 && r.status < 400 && loc) { r.body?.cancel().catch(() => {}); u = new URL(loc, u); continue; }
     r.finalUrl = u.href; // a constructed Response has no url of its own
@@ -402,6 +418,15 @@ export function downgradeFinding(finalUrl) {
   return finding('web.downgrade', 'Home page stays on HTTPS', 'fail', `The HTTPS home page redirects to plain HTTP (${u.host}), so visitors are moved off encryption.`, 'Serve the home page over HTTPS and redirect http:// to https://, never the reverse.', 2);
 }
 
+// Plain words for why the website checks were skipped (the raw resolver error, e.g. 'getaddrinfo
+// EAI_AGAIN proton.me', means nothing to a reader of the report).
+export function skipReason(kind, domain, e) {
+  if (kind === 'none') return `${domain} has no web address (no A or AAAA record)`;
+  if (kind === 'private') return `${domain} resolves to a non-public address`;
+  const why = tlsReason(e);
+  return why === 'timed out' || e?.code === 'ETIMEOUT' ? 'the DNS lookup timed out' : 'the DNS lookup did not complete';
+}
+
 export async function scanWeb(domain) {
   const out = [];
   const facts = { host: domain };
@@ -419,7 +444,7 @@ export async function scanWeb(domain) {
       // Why the website was skipped: 'none' (no address) and 'private' (not a public address) are answers
       // about the domain; 'unknown' (the lookup itself failed) is not, so a seal is not issued on it.
       facts.skipped = noAddress ? 'none' : e.message === 'resolves to a non-public address' ? 'private' : 'unknown';
-      out.push(finding('web.reach', 'Website reachable', 'info', `Website checks skipped: ${e.message}.`, null, 0));
+      out.push(finding('web.reach', 'Website reachable', 'info', `Website checks skipped: ${skipReason(facts.skipped, domain, e)}.`, null, 0));
       return { findings: out, facts };
     }
     host = facts.host = www;

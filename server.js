@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { runScan } from './src/scan/index.js';
 import net from 'node:net';
 import { normalizeDomain, ipv6Groups, embeddedV4 } from './src/scan/util.js';
-import { issueSeal, verifySeal, encodeSeal, decodeSeal, sealKeys } from './src/seal.js';
+import { issueSeal, verifySeal, encodeSeal, decodeSeal, sealKeys, badgeMaxAge } from './src/seal.js';
 import { badgeSvg } from './src/badge.js';
 import { currentEdition, inScope, publicConfig } from './src/edition.js';
 import { whoIs } from './src/auth.js';
@@ -261,7 +261,8 @@ export async function handle(req, res) {
     if (p.startsWith('/badge/') && p.endsWith('.svg')) {
       const seal = decodeSeal(p.slice(7, -4));
       const v = verifySeal(seal);
-      return send(res, 200, badgeSvg(seal?.payload, v), { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600' });
+      const maxAge = badgeMaxAge(seal, v);
+      return send(res, 200, badgeSvg(seal?.payload, v), { 'content-type': 'image/svg+xml', 'cache-control': maxAge ? `public, max-age=${maxAge}` : 'no-cache' });
     }
 
     return serveStatic(res, p);

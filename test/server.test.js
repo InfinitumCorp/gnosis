@@ -234,3 +234,27 @@ test('sealGaps: no seal when a core check (website, SPF, DMARC) could not comple
   assert.deepEqual(sealGaps(scan([f('web.reach', 'info')], mailOk, { skipped: 'unknown' })), ['website (HTTPS and security headers)']);
   assert.deepEqual(sealGaps(null), ['website (HTTPS and security headers)', 'SPF', 'DMARC']);
 });
+
+test('badge cache-control never outlives the seal', async () => {
+  const { issueSeal, encodeSeal } = await import('../src/seal.js');
+  const mk = (msAgo) => encodeSeal(issueSeal({
+    domain: 'acme.com', scannedAt: new Date(Date.now() - msAgo).toISOString(), overall: { grade: 'B', score: 84 },
+    pillars: { self: { grade: 'B' }, enemy: { grade: 'A' } }, sections: { web: { findings: [{ id: 'web.tls', status: 'pass', weight: 3 }] } },
+  }));
+  const srv = http.createServer(handle);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const get = (tok) => fetch(`http://127.0.0.1:${port}/badge/${tok}.svg`);
+    const fresh = await get(mk(86400000));
+    assert.equal(fresh.status, 200);
+    assert.equal(fresh.headers.get('cache-control'), 'public, max-age=3600');
+    // Two minutes before expiry: cached at most those two minutes.
+    const near = await get(mk(30 * 86400000 - 120000));
+    const age = Number(/max-age=(\d+)/.exec(near.headers.get('cache-control'))?.[1]);
+    assert.ok(age > 0 && age <= 120, near.headers.get('cache-control'));
+    const bad = await get('garbage');
+    assert.equal(bad.status, 200);
+    assert.equal(bad.headers.get('cache-control'), 'public, max-age=3600');
+  } finally { srv.close(); }
+});

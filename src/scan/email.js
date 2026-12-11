@@ -218,7 +218,8 @@ export async function fetchMtaStsPolicy(domain, { fetchUrl = (u) => request(u, {
   } catch (e) {
     // Certificate errors (expired, wrong name) are why senders refuse a policy, so they are named.
     const why = /CERT|certificate/i.test(`${e?.code} ${e?.message}`) ? 'invalid certificate' : tlsReason(e) || 'request failed';
-    if (/timed out|reset/.test(why) || e?.code === 'EAI_AGAIN') return { unknown: e?.code === 'EAI_AGAIN' ? 'DNS lookup failed' : why };
+    // No answer, no route from here (e.g. IPv6-only host, no IPv6 egress) or a lookup that did not complete.
+    if (['timed out', 'connection reset', 'network unreachable', 'DNS lookup failed'].includes(why)) return { unknown: why };
     if (why === 'no address') return { problem: `${host}, where the policy file must be served, has no address` };
     return { problem: `the policy file at https://${host}/ could not be fetched (${why})` };
   }
