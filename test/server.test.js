@@ -147,6 +147,58 @@ test('securityTxtHomeHost: security.txt is also looked for where the home page l
   assert.equal(securityTxtHomeHost('example.com', 'example.com', 'not a url'), null);
 });
 
+test('securityTxtCheck: falls back to the home page host only when the scanned host has no file', async () => {
+  const { securityTxtCheck } = await import('../src/scan/web.js');
+  const reader = (files) => {
+    const asked = [];
+    const read = async (h) => { asked.push(h); const v = files[h]; if (v instanceof Error) throw v; return v ?? 'missing'; };
+    return { read, asked };
+  };
+  const one = (out) => { assert.equal(out.length, 1); assert.equal(out[0].id, 'web.securitytxt'); return out[0]; };
+  const home = (u) => async () => u;
+
+  // lufthansa.com (seen live): nothing on the apex, a valid file on www, where the home page goes.
+  let r = reader({ 'www.lufthansa.com': 'ok' });
+  let f = one(await securityTxtCheck('lufthansa.com', 'lufthansa.com', home('https://www.lufthansa.com/'), r.read));
+  assert.equal(f.status, 'pass');
+  assert.match(f.detail, /on www\.lufthansa\.com, where the home page leads/);
+  assert.deepEqual(r.asked, ['lufthansa.com', 'www.lufthansa.com']);
+
+  // A file on the scanned host is judged as it is; the home page is not even awaited.
+  r = reader({ 'a.com': 'expired', 'www.a.com': 'ok' });
+  let homeAsked = false;
+  f = one(await securityTxtCheck('a.com', 'a.com', async () => { homeAsked = true; return 'https://www.a.com/'; }, r.read));
+  assert.equal(f.status, 'warn');
+  assert.doesNotMatch(f.detail, /where the home page leads/);
+  assert.equal(homeAsked, false);
+  assert.deepEqual(r.asked, ['a.com']);
+
+  // Fallback file with problems names its host too.
+  f = one(await securityTxtCheck('a.com', 'a.com', home('https://www.a.com/'), reader({ 'www.a.com': 'nocontact' }).read));
+  assert.equal(f.status, 'warn'); assert.equal(f.weight, 0.5); assert.match(f.detail, /published \(on www\.a\.com/);
+  f = one(await securityTxtCheck('a.com', 'a.com', home('https://www.a.com/'), reader({ 'www.a.com': 'expired' }).read));
+  assert.match(f.detail, /security\.txt \(on www\.a\.com, where the home page leads\) has expired/);
+
+  // Missing in both places: missing. Home page elsewhere (another company) or unread: no second request.
+  for (const u of ['https://www.a.com/', 'https://parent.example/', null]) {
+    r = reader({});
+    f = one(await securityTxtCheck('a.com', 'a.com', home(u), r.read));
+    assert.equal(f.status, 'warn'); assert.match(f.detail, /^No security\.txt/);
+    assert.equal(r.asked.length, u === 'https://www.a.com/' ? 2 : 1);
+  }
+
+  // autodesk.com (seen live): none on the apex, www refuses with 403: unanswered, not missing.
+  f = one(await securityTxtCheck('autodesk.com', 'autodesk.com', home('https://www.autodesk.com/'), reader({ 'www.autodesk.com': new Error('HTTP 403') }).read));
+  assert.equal(f.status, 'info'); assert.equal(f.weight, 0);
+  assert.match(f.detail, /could not be read right now on www\.autodesk\.com, where the home page leads \(HTTP 403\)/);
+
+  // The scanned host itself blocked: unanswered, and no fallback.
+  r = reader({ 'a.com': new Error('HTTP 403'), 'www.a.com': 'ok' });
+  f = one(await securityTxtCheck('a.com', 'a.com', home('https://www.a.com/'), r.read));
+  assert.equal(f.status, 'info'); assert.match(f.detail, /could not be read right now \(HTTP 403\)/);
+  assert.deepEqual(r.asked, ['a.com']);
+});
+
 test('a hung scan section is cut off and reported, not left holding the request', async () => {
   const { settle } = await import('../src/scan/index.js');
   const t = Date.now();
