@@ -244,6 +244,8 @@ export function botChallenge(headers, html = '') {
   // qrator_jsr cookie (seen live: qrator.net graded D on that page's missing headers).
   if (/(?:^|[\s,;])qrator_jsr=/i.test(h('set-cookie')) || /\/__qrator\/qauth/i.test(String(html || '').slice(0, 65536))) return 'Qrator';
   const page = String(html || '').slice(0, 65536);
+  // Sucuri's JavaScript check is a 200 page whose script builds a cookie in sucuri_cloudproxy_js and reloads.
+  if (/\bsucuri_cloudproxy_js\b/.test(page)) return 'Sucuri';
   // Normal Imperva pages also load an /_Incapsula_Resource script; only the block page frames its incident
   // page (SWUDNSAI) or names an incident ID, and the JavaScript challenge is a tiny page whose empty body
   // only loads that script.
