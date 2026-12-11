@@ -121,7 +121,11 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA
   if (lookup === publicLookup && net.isIP(literal) && !isPublicAddress(literal)) return Promise.reject(Object.assign(new Error('resolves to a non-public address'), { code: 'ENOTPUBLIC' }));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), timeoutMs);
-    const req = mod.request(u, { method: 'GET', agent: false, lookup, maxHeaderSize, headers: { 'user-agent': ua, accept: 'text/html,*/*' } }, (res) => {
+    // Connection: keep-alive, as browsers, curl and fetch() send it: without it Node's agent-less request says
+    // 'Connection: close', which some anti-DDoS front ends never answer (seen live: mts.ru and beeline.ru took
+    // the TLS handshake, then stalled until the timeout, so their headers went ungraded). With no agent to
+    // return it to, the socket is still closed once the response is done.
+    const req = mod.request(u, { method: 'GET', agent: false, lookup, maxHeaderSize, headers: { 'user-agent': ua, accept: 'text/html,*/*', connection: 'keep-alive' } }, (res) => {
       res.on('close', () => clearTimeout(timer));
       try {
         const headers = new Headers();

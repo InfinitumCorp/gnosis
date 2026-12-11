@@ -155,6 +155,8 @@ test('website requests: private IP literals refused; responses become standard R
     if (req.url === '/big') { res.writeHead(200, { 'x-big': 'a'.repeat(20000) }); return res.end('ok'); }
     if (req.url === '/huge') { res.writeHead(200, { 'x-big': 'a'.repeat(70000) }); return res.end('ok'); }
     if (req.url === '/slow') { res.writeHead(200); res.write('a'); return; } // never ends
+    // Some anti-DDoS front ends never answer 'Connection: close' (mts.ru, beeline.ru, seen live).
+    if (req.url === '/stall-on-close') { if (/close/i.test(req.headers.connection || '')) return; res.writeHead(200); return res.end('ok'); }
     res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['a=1', 'b=2'] }); res.end('Contact: mailto:s@x.com\n');
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -171,6 +173,11 @@ test('website requests: private IP literals refused; responses become standard R
     assert.equal((await request(`${base}/empty`, { lookup: anyLookup })).body, null);
     assert.equal((await request(`${base}/big`, { lookup: anyLookup })).status, 200);
     await assert.rejects(request(`${base}/huge`, { lookup: anyLookup }), /Header overflow/i);
+    const ka = await request(`${base}/stall-on-close`, { lookup: anyLookup, timeoutMs: 1000 });
+    assert.equal(await ka.text(), 'ok');
+    // keep-alive is only what is said: with no agent, the socket still closes once the response is read.
+    for (let i = 0; i < 50 && await new Promise((r) => srv.getConnections((e, n) => r(n))); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(await new Promise((r) => srv.getConnections((e, n) => r(n))), 0);
     const slow = await request(`${base}/slow`, { lookup: anyLookup, timeoutMs: 300 });
     await assert.rejects(slow.text());
   } finally { srv.closeAllConnections?.(); srv.close(); }
