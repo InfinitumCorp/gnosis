@@ -232,6 +232,24 @@ export function bannerFinding(server, poweredBy) {
   return finding('web.banner', 'Software version disclosure', 'warn', `Headers reveal ${[srv, pb].filter(Boolean).join(' / ')}, which tells attackers what to target.`, fix, 0.5);
 }
 
+// A bot check served in place of the page, often with status 200 (or AWS WAF's 202), so its missing
+// headers would be graded as the site's. Returns the service's name or null. Cloudflare marks challenges
+// with cf-mitigated, AWS WAF with x-amzn-waf-action; Imperva (Incapsula) sends 200 with a page that only
+// loads its challenge script (seen live: ssi.gouv.fr, graded D on the challenge page's headers).
+export function botChallenge(headers, html = '') {
+  const h = (k) => String(headers?.get?.(k) || '');
+  if (/challenge/i.test(h('cf-mitigated'))) return 'Cloudflare';
+  if (/^(challenge|captcha)$/i.test(h('x-amzn-waf-action').trim())) return 'AWS WAF';
+  const page = String(html || '').slice(0, 65536);
+  // Normal Imperva pages also load an /_Incapsula_Resource script; only the block page frames its incident
+  // page (SWUDNSAI) or names an incident ID, and the JavaScript challenge is a tiny page whose empty body
+  // only loads that script.
+  if (/_Incapsula_Resource\?SWUDNSAI=/i.test(page) || /<iframe[^>]*id=["']?main-iframe[^>]*_Incapsula_Resource/i.test(page) || /Incapsula incident ID/i.test(page)
+    || (page.length < 2048 && /_Incapsula_Resource\?/i.test(page) && /<body[^>]*>\s*<\/body>/i.test(page))) return 'Imperva';
+  return null;
+}
+export const botCheckText = (name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name} bot check`;
+
 // Statuses a bot wall, WAF or geo-block answers with instead of the site: 406 (ModSecurity's default
 // block), 417 (the scanner sends no Expect header, so this refuses the client: outlook.com answers its
 // /mail/ page with 417 to non-browser clients), 418, 423 (nic.ru's JavaScript challenge page), 429 (rate
@@ -565,11 +583,15 @@ export async function scanWeb(domain) {
       // Only the headers are needed, unless the CSP or Referrer-Policy header is missing: browsers also honour
       // both when set in <meta> tags in the page's head, so the start of an HTML page is read for them.
       // A header, when sent, is what is judged.
-      const meta = (!r.headers.get('content-security-policy') || !r.headers.get('referrer-policy')) && r.status >= 200 && r.status < 300 && /html/i.test(r.headers.get('content-type') || '')
-        ? await readCapped(r, 65536).then((html) => ({ 'content-security-policy': metaCsp(html), 'referrer-policy': metaReferrer(html) }), () => ({}))
-        : (r.body?.cancel().catch(() => {}), {});
+      // An Imperva response (X-Iinfo) is also read, as its bot check can only be told from the page.
+      const html = (!r.headers.get('content-security-policy') || !r.headers.get('referrer-policy') || r.headers.get('x-iinfo')) && r.status >= 200 && r.status < 300 && /html/i.test(r.headers.get('content-type') || '')
+        ? await readCapped(r, 65536).catch(() => '')
+        : (r.body?.cancel().catch(() => {}), '');
+      const meta = html ? { 'content-security-policy': metaCsp(html), 'referrer-policy': metaReferrer(html) } : {};
       // A bot-protection, rate-limit or error page is not the site: its missing headers would be false fails.
       if (r.status === 403 || refusedScan(r.status)) throw new Error(`HTTP ${r.status}`);
+      const wall = botChallenge(r.headers, html);
+      if (wall) { facts.botCheck = wall; throw new Error(`${botCheckText(wall)} answered instead of the page`); }
       const h = r.headers;
       facts.status = r.status;
       // Redirected to another site (a parent brand, a hosting page): the headers judged below are that site's.
@@ -640,6 +662,8 @@ export async function scanWeb(domain) {
         throw new Error(`HTTP ${r.status}`);
       }
       const body = r.ok ? await readCapped(r, 32768) : (r.body?.cancel().catch(() => {}), '');
+      const wall = r.ok && botChallenge(r.headers, body);
+      if (wall) throw new Error(`${botCheckText(wall)} answered instead of the file`);
       const st = r.ok ? securityTxtStatus(body, Date.now(), r.headers.get('content-type')) : 'missing';
       out.push(st === 'ok'
         ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'pass', 'Researchers know where to report problems.', null, 1)
@@ -655,6 +679,13 @@ export async function scanWeb(domain) {
     return out;
   })([]);
 
-  for (const part of await Promise.all([upgradeP, headersP, securityTxtP])) out.push(...part);
+  const parts = await Promise.all([upgradeP, headersP, securityTxtP]);
+  // The same bot check usually answers plain HTTP with 200 too (ssi.gouv.fr, seen live), so a 2xx there
+  // says nothing about the site's redirect.
+  if (facts.botCheck) {
+    const i = parts[0].findIndex((f) => f.id === 'web.redirect' && f.status === 'warn' && /answered 2\d\d /.test(f.detail));
+    if (i >= 0) parts[0][i] = finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', `Plain HTTP answered ${parts[0][i].detail.match(/answered (\d+)/)[1]}, but ${botCheckText(facts.botCheck)} guards this site, so the redirect could not be checked right now.`, null, 0);
+  }
+  for (const part of parts) out.push(...part);
   return { findings: out, facts };
 }

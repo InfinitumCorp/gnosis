@@ -274,6 +274,28 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.equal(b.fix, 'Remove the version number from the Server header.');
   assert.equal(b.status, 'warn');
   assert.equal(b.weight, 0.5);
+
+  // Bot checks served in place of the page (often 200) are recognised, so their bare headers are not
+  // graded as the site's (ssi.gouv.fr behind Imperva, seen live); a normal page that loads Imperva's
+  // script is not a challenge.
+  const { botChallenge, botCheckText } = await import('../src/scan/web.js');
+  const H = (o) => new Headers(o);
+  const block = '<html style="height:100%"><head><META NAME="ROBOTS" CONTENT="NOINDEX, NOFOLLOW"></head><body style="margin:0px;height:100%"><iframe id="main-iframe" src="/_Incapsula_Resource?SWUDNSAI=31&xinfo=51-1&incident_id=5680" frameborder=0></iframe></body></html>';
+  const jsChallenge = '<html>\r\n<head>\r\n<META NAME="robots" CONTENT="noindex,nofollow">\r\n<script src="/_Incapsula_Resource?SWJIYLWA=5074a744">\r\n</script>\r\n<body>\r\n</body></html>\r\n';
+  const normal = `<html><head><title>Shop</title><script src="/_Incapsula_Resource?SWJIYLWA=5074a744"></script></head><body><h1>Welcome</h1>${'<p>text</p>'.repeat(300)}</body></html>`;
+  assert.equal(botChallenge(H({}), block), 'Imperva');
+  assert.equal(botChallenge(H({}), jsChallenge), 'Imperva');
+  assert.equal(botChallenge(H({}), 'Request unsuccessful. Incapsula incident ID: 1234'), 'Imperva');
+  assert.equal(botChallenge(H({}), normal), null);
+  assert.equal(botChallenge(H({}), '<html><body></body></html>'), null, 'an empty page alone is not a bot check');
+  assert.equal(botChallenge(H({ 'cf-mitigated': 'challenge' })), 'Cloudflare');
+  assert.equal(botChallenge(H({ 'x-amzn-waf-action': 'challenge' })), 'AWS WAF');
+  assert.equal(botChallenge(H({ 'x-amzn-waf-action': 'captcha' })), 'AWS WAF');
+  assert.equal(botChallenge(H({ server: 'cloudflare', 'x-amzn-requestid': '1' }), '<html></html>'), null);
+  assert.equal(botChallenge(null, null), null);
+  assert.equal(botCheckText('Imperva'), 'an Imperva bot check');
+  assert.equal(botCheckText('AWS WAF'), 'an AWS WAF bot check');
+  assert.equal(botCheckText('Cloudflare'), 'a Cloudflare bot check');
 });
 
 test('metaCsp: a CSP set in a <meta http-equiv> tag in the head counts, like the header', async () => {
