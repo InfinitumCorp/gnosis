@@ -301,6 +301,14 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.equal(botCheckText('Imperva'), 'an Imperva bot check');
   assert.equal(botCheckText('AWS WAF'), 'an AWS WAF bot check');
   assert.equal(botCheckText('Cloudflare'), 'a Cloudflare bot check');
+
+  // The scanner offers only classic key-exchange groups (www.baidu.com closes Node's post-quantum ClientHello,
+  // seen live); the list must stay valid for this OpenSSL, or every TLS connection would fail.
+  const { TLS_GROUPS } = await import('../src/scan/web.js');
+  const tlsMod = await import('node:tls');
+  assert.doesNotThrow(() => tlsMod.createSecureContext({ ecdhCurve: TLS_GROUPS }));
+  assert.doesNotMatch(TLS_GROUPS, /MLKEM|Kyber/i);
+  assert.match(TLS_GROUPS, /X25519/);
 });
 
 test('metaCsp: a CSP set in a <meta http-equiv> tag in the head counts, like the header', async () => {

@@ -25,6 +25,12 @@ export function certFacts(sock, c) {
 // deprecated-TLS check could never fire. Such a handshake is retried once with legacy versions allowed
 // (only to read the certificate and protocol); modern servers keep the default, stricter settings.
 const LEGACY = { minVersion: 'TLSv1', ciphers: 'DEFAULT:@SECLEVEL=0' };
+
+// Key-exchange groups offered by the scanner's TLS connections: the classic ones curl and older OpenSSL
+// offer, without the post-quantum hybrid (X25519MLKEM768) that Node 24+ adds by default. Its much larger
+// ClientHello gets the connection closed right after the handshake by some front ends (seen live:
+// www.baidu.com, every time; the same request with these groups answers 200), which left the home page unread.
+export const TLS_GROUPS = 'X25519:P-256:P-384:P-521:X448';
 export const isProtocolError = (e) => /UNSUPPORTED_PROTOCOL|WRONG_VERSION|VERSION_TOO_LOW|NO_PROTOCOLS|HANDSHAKE_FAILURE|NO_SHARED_CIPHER|alert protocol version/i.test(`${e?.code || ''} ${e?.message || ''}`);
 
 // A short, plain reason for a failed TLS connection (OpenSSL messages are unreadable in a report).
@@ -96,7 +102,7 @@ export async function certInfoRetry(host, { fetchCert = (h) => withTimeout(certI
 
 function certInfoOnce(host, port, extra) {
   return new Promise((resolve, reject) => {
-    const sock = tls.connect({ host, port, servername: host, timeout: 8000, rejectUnauthorized: false, lookup: publicLookup, ...extra }, () => {
+    const sock = tls.connect({ host, port, servername: host, timeout: 8000, rejectUnauthorized: false, lookup: publicLookup, ecdhCurve: TLS_GROUPS, ...extra }, () => {
       try { resolve(certFacts(sock, sock.getPeerCertificate())); } catch (e) { reject(e); } finally { sock.end(); }
     });
     sock.on('timeout', () => { sock.destroy(); reject(new Error('TLS timed out')); });
@@ -125,7 +131,7 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA
     // 'Connection: close', which some anti-DDoS front ends never answer (seen live: mts.ru and beeline.ru took
     // the TLS handshake, then stalled until the timeout, so their headers went ungraded). With no agent to
     // return it to, the socket is still closed once the response is done.
-    const req = mod.request(u, { method: 'GET', agent: false, lookup, maxHeaderSize, headers: { 'user-agent': ua, accept: 'text/html,*/*', connection: 'keep-alive' } }, (res) => {
+    const req = mod.request(u, { method: 'GET', agent: false, lookup, maxHeaderSize, ...(mod === https ? { ecdhCurve: TLS_GROUPS } : {}), headers: { 'user-agent': ua, accept: 'text/html,*/*', connection: 'keep-alive' } }, (res) => {
       res.on('close', () => clearTimeout(timer));
       try {
         const headers = new Headers();
