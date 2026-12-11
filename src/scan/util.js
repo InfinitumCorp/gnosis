@@ -5,10 +5,11 @@ import net from 'node:net';
 import { domainToASCII } from 'node:url';
 
 export const UA = 'GNOSIS-ExposureScan/0.1 (+https://infinitumcorporation.ai; passive public checks)';
-// The same name without the contact link. Some sites treat any user agent carrying a URL as a search
-// crawler and serve it plain HTTP (seen live: http://duckduckgo.com/ answers 200 to crawlers, 301 to
-// https:// for everyone else), so the HTTP->HTTPS check asks once more with this before it warns.
-export const UA_NO_LINK = 'GNOSIS-ExposureScan/0.1 (passive public checks)';
+// A browser-compatible user agent that still names the scanner, for the HTTP->HTTPS check's second try.
+// Some sites serve crawlers and non-browsers plain HTTP but redirect visitors (seen live: http://duckduckgo.com/
+// answers 200 to a user agent carrying a URL; http://www.google.com/ answers 200 to any non-browser and 302 to
+// https:// for Chrome and for this string), so only a browser-like client sees the redirect visitors get.
+export const UA_VISITOR = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 GNOSIS-ExposureScan/0.1';
 
 // A registrable hostname: letters, digits, hyphens, dots; at least one dot; no IP literals.
 const HOST = /^(?=.{4,253}$)(?!-)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}[a-z0-9]$/;

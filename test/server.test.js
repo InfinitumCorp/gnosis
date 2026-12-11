@@ -120,7 +120,13 @@ test('securityTxtStatus needs Contact and flags a past Expires (RFC 9116)', asyn
   assert.equal(securityTxtStatus('Contact: x\nExpires: soon\n', now), 'ok', 'unparseable Expires ignored');
   assert.equal(securityTxtStatus('<html>hello</html>', now), 'missing');
   assert.equal(securityTxtStatus(null, now), 'missing');
-  assert.equal(securityTxtStatus('Contact:\nExpires: 2027-06-01T00:00:00.000Z\n', now), 'missing', 'empty Contact names nobody');
+  assert.equal(securityTxtStatus('Contact:\nExpires: 2027-06-01T00:00:00.000Z\n', now), 'nocontact', 'empty Contact names nobody, but the file is there');
+  // A served file without the standard Contact field (dropbox.com, seen live) is not 'missing'.
+  assert.equal(securityTxtStatus('# Dropbox uses Intigriti\nBug Bounty Contact: bugbounty@x.com\nHiring: https://x.com/jobs\n', now, 'text/plain'), 'nocontact');
+  assert.equal(securityTxtStatus('Policy: https://x.com/p\n', now), 'nocontact');
+  assert.equal(securityTxtStatus('Not Found\n', now, 'text/plain'), 'missing', 'a plain soft 404 is not a file');
+  assert.equal(securityTxtStatus('{"statusCode":404,"contact":"x"}', now, 'application/json'), 'missing');
+  assert.equal(securityTxtStatus('<html><body>Hiring: yes</body></html>', now, 'text/html'), 'missing', 'HTML stays missing');
   assert.equal(securityTxtStatus('Contact:   \r\nContact: mailto:s@x.com\n', now), 'ok', 'a later Contact with a value counts');
   const soft404 = '<!doctype html>\n<html><body>\nContact: our sales team\n</body></html>';
   assert.equal(securityTxtStatus(soft404, now, 'text/html; charset=utf-8'), 'missing', 'HTML page with a Contact line is not a security.txt');
@@ -149,6 +155,9 @@ test('website requests: private IP literals refused; responses become standard R
     if (req.url === '/big') { res.writeHead(200, { 'x-big': 'a'.repeat(20000) }); return res.end('ok'); }
     if (req.url === '/huge') { res.writeHead(200, { 'x-big': 'a'.repeat(70000) }); return res.end('ok'); }
     if (req.url === '/slow') { res.writeHead(200); res.write('a'); return; } // never ends
+    // Some anti-DDoS front ends never answer 'Connection: close' (mts.ru, beeline.ru, seen live).
+    if (req.url === '/echo-cookie') { res.writeHead(200); return res.end(req.headers.cookie || '-'); }
+    if (req.url === '/stall-on-close') { if (/close/i.test(req.headers.connection || '')) return; res.writeHead(200); return res.end('ok'); }
     res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['a=1', 'b=2'] }); res.end('Contact: mailto:s@x.com\n');
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -159,12 +168,21 @@ test('website requests: private IP literals refused; responses become standard R
     assert.equal(ok.status, 200);
     assert.equal(ok.headers.get('content-type'), 'text/plain');
     assert.match(await ok.text(), /^Contact:/);
+    // Each Set-Cookie stays separate (the redirect follower's cookie jar reads them), and a cookie is sent back.
+    assert.deepEqual(ok.headers.getSetCookie(), ['a=1', 'b=2']);
+    assert.equal(await (await request(`${base}/echo-cookie`, { lookup: anyLookup, cookie: 'a=1; b=2' })).text(), 'a=1; b=2');
+    assert.equal(await (await request(`${base}/echo-cookie`, { lookup: anyLookup })).text(), '-');
     const redir = await request(`${base}/r`, { lookup: anyLookup });
     assert.equal(redir.status, 301);
     assert.equal(redir.headers.get('location'), 'https://x.example/');
     assert.equal((await request(`${base}/empty`, { lookup: anyLookup })).body, null);
     assert.equal((await request(`${base}/big`, { lookup: anyLookup })).status, 200);
     await assert.rejects(request(`${base}/huge`, { lookup: anyLookup }), /Header overflow/i);
+    const ka = await request(`${base}/stall-on-close`, { lookup: anyLookup, timeoutMs: 1000 });
+    assert.equal(await ka.text(), 'ok');
+    // keep-alive is only what is said: with no agent, the socket still closes once the response is read.
+    for (let i = 0; i < 50 && await new Promise((r) => srv.getConnections((e, n) => r(n))); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(await new Promise((r) => srv.getConnections((e, n) => r(n))), 0);
     const slow = await request(`${base}/slow`, { lookup: anyLookup, timeoutMs: 300 });
     await assert.rejects(slow.text());
   } finally { srv.closeAllConnections?.(); srv.close(); }

@@ -5,7 +5,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import net from 'node:net';
-import { assertPublicHost, finding, isPublicAddress, publicLookup, UA, UA_NO_LINK, withTimeout } from './util.js';
+import { assertPublicHost, finding, isPublicAddress, publicLookup, UA, UA_VISITOR, withTimeout } from './util.js';
 
 // Facts from a peer certificate. Never throws: a hostile server controls these fields, and an exception
 // inside the TLS connect callback would escape every try/catch and crash the process.
@@ -25,6 +25,12 @@ export function certFacts(sock, c) {
 // deprecated-TLS check could never fire. Such a handshake is retried once with legacy versions allowed
 // (only to read the certificate and protocol); modern servers keep the default, stricter settings.
 const LEGACY = { minVersion: 'TLSv1', ciphers: 'DEFAULT:@SECLEVEL=0' };
+
+// Key-exchange groups offered by the scanner's TLS connections: the classic ones curl and older OpenSSL
+// offer, without the post-quantum hybrid (X25519MLKEM768) that Node 24+ adds by default. Its much larger
+// ClientHello gets the connection closed right after the handshake by some front ends (seen live:
+// www.baidu.com, every time; the same request with these groups answers 200), which left the home page unread.
+export const TLS_GROUPS = 'X25519:P-256:P-384:P-521:X448';
 export const isProtocolError = (e) => /UNSUPPORTED_PROTOCOL|WRONG_VERSION|VERSION_TOO_LOW|NO_PROTOCOLS|HANDSHAKE_FAILURE|NO_SHARED_CIPHER|alert protocol version/i.test(`${e?.code || ''} ${e?.message || ''}`);
 
 // A short, plain reason for a failed TLS connection (OpenSSL messages are unreadable in a report).
@@ -40,6 +46,10 @@ export function tlsReason(e) {
   if (/EAI_AGAIN/.test(t)) return 'DNS lookup failed';
   if (/ENOTFOUND|ENODATA/.test(t)) return 'no address';
   if (/ENOTPUBLIC/.test(t)) return 'not a public address';
+  // The server answered, but only with what current TLS refuses (seen with dh480/rc4.badssl.com): a
+  // Diffie-Hellman key too small to accept, or a handshake_failure alert because no cipher is shared.
+  if (/MODULUS_TOO_SMALL|DH_KEY_TOO_SMALL|dh key too small|UNKNOWN_SECURITY_BITS/i.test(t)) return 'key exchange too weak';
+  if (/ALERT_HANDSHAKE_FAILURE|alert handshake failure|NO_SHARED_CIPHER|no shared cipher/i.test(t)) return 'no cipher in common';
   if (/SSL|TLS|EPROTO|handshake|wrong version/i.test(t)) return 'TLS handshake failed';
   return '';
 }
@@ -68,11 +78,14 @@ export const readFailure = (e) => e?.name === 'TimeoutError' ? 'timed out' : CER
 // whole section. A refusal is a real answer (nothing listens), and a reset on 443 alone is a broken HTTPS.
 // Reasons that say the scanner got no answer (rather than a refusal or a broken handshake from the site).
 const NO_ANSWER = ['timed out', 'connection reset', 'network unreachable', 'DNS lookup failed'];
+const HANDSHAKE_FAILED = ['TLS handshake failed', 'key exchange too weak', 'no cipher in common'];
 export function noHttpsFinding(tlsWhy, httpWhy) {
   if (NO_ANSWER.includes(tlsWhy) && NO_ANSWER.includes(httpWhy)) {
     const why = [...new Set([tlsWhy, httpWhy])].join(', ');
     return finding('web.tls', 'HTTPS certificate', 'info', `Neither port 443 nor port 80 answered this scanner (${why}), so HTTPS could not be checked. The site may be down, or blocking or filtering scanners; try again shortly.`, null, 0);
   }
+  // Something answered on 443, but no secure connection could be set up: say so, not 'no HTTPS service'.
+  if (HANDSHAKE_FAILED.includes(tlsWhy)) return finding('web.tls', 'HTTPS certificate', 'fail', `Port 443 answered, but the TLS handshake failed (${tlsWhy}), so browsers cannot open the site securely.`, tlsWhy === 'TLS handshake failed' ? 'Serve the site over HTTPS with a valid certificate and TLS 1.2 or 1.3.' : 'Enable TLS 1.2/1.3 with modern ciphers (ECDHE with AES-GCM or ChaCha20) and drop weak Diffie-Hellman groups.', 3);
   return finding('web.tls', 'HTTPS certificate', 'fail', `No HTTPS service answered on port 443${tlsWhy ? ` (${tlsWhy})` : ''}.`, 'Serve the site over HTTPS with a valid certificate.', 3);
 }
 
@@ -96,7 +109,7 @@ export async function certInfoRetry(host, { fetchCert = (h) => withTimeout(certI
 
 function certInfoOnce(host, port, extra) {
   return new Promise((resolve, reject) => {
-    const sock = tls.connect({ host, port, servername: host, timeout: 8000, rejectUnauthorized: false, lookup: publicLookup, ...extra }, () => {
+    const sock = tls.connect({ host, port, servername: host, timeout: 8000, rejectUnauthorized: false, lookup: publicLookup, ecdhCurve: TLS_GROUPS, ...extra }, () => {
       try { resolve(certFacts(sock, sock.getPeerCertificate())); } catch (e) { reject(e); } finally { sock.end(); }
     });
     sock.on('timeout', () => { sock.destroy(); reject(new Error('TLS timed out')); });
@@ -112,7 +125,7 @@ export const MAX_HEADER_BYTES = 65536;
 // One GET without following redirects, as a standard Response. Uses node:http(s) rather than fetch() so
 // the connection goes through publicLookup: a name that re-resolves to a private address after
 // assertPublicHost (DNS rebinding) is refused at connect time. The timer covers headers and body.
-export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA, maxHeaderSize = MAX_HEADER_BYTES } = {}) {
+export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA, maxHeaderSize = MAX_HEADER_BYTES, cookie = '' } = {}) {
   const u = new URL(url);
   const mod = u.protocol === 'https:' ? https : u.protocol === 'http:' ? http : null;
   if (!mod) return Promise.reject(new Error('unsupported protocol'));
@@ -121,7 +134,11 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA
   if (lookup === publicLookup && net.isIP(literal) && !isPublicAddress(literal)) return Promise.reject(Object.assign(new Error('resolves to a non-public address'), { code: 'ENOTPUBLIC' }));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), timeoutMs);
-    const req = mod.request(u, { method: 'GET', agent: false, lookup, maxHeaderSize, headers: { 'user-agent': ua, accept: 'text/html,*/*' } }, (res) => {
+    // Connection: keep-alive, as browsers, curl and fetch() send it: without it Node's agent-less request says
+    // 'Connection: close', which some anti-DDoS front ends never answer (seen live: mts.ru and beeline.ru took
+    // the TLS handshake, then stalled until the timeout, so their headers went ungraded). With no agent to
+    // return it to, the socket is still closed once the response is done.
+    const req = mod.request(u, { method: 'GET', agent: false, lookup, maxHeaderSize, ...(mod === https ? { ecdhCurve: TLS_GROUPS } : {}), headers: { 'user-agent': ua, accept: 'text/html,*/*', connection: 'keep-alive', ...(cookie ? { cookie } : {}) } }, (res) => {
       res.on('close', () => clearTimeout(timer));
       try {
         const headers = new Headers();
@@ -138,6 +155,52 @@ export function request(url, { timeoutMs = 10000, lookup = publicLookup, ua = UA
   });
 }
 
+// Cookies set along one redirect chain, sent back on its later hops as a browser does. Cookie-based bot
+// checks answer a cookie-less client with a redirect that sets a cookie (seen live: 2gis.ru answers
+// security.txt with a 307 to itself plus Set-Cookie; with the cookie it answers the real 404), so without
+// this the file went unread. Lives for one get() call only. Domain (RFC 6265 5.2.3, 5.3), Secure and
+// Max-Age/Expires deletion are honoured; Path is not (a chain stays on a few pages). Bounded in size.
+export function cookieJar() {
+  const jar = new Map(); // `${domain}|${name}` -> { name, value, domain, hostOnly, secure }
+  return {
+    take(url, setCookies) {
+      const host = url.hostname.toLowerCase();
+      for (const line of setCookies || []) {
+        const [pair, ...attrs] = String(line).split(';');
+        const eq = pair.indexOf('=');
+        const name = (eq < 0 ? '' : pair.slice(0, eq)).trim();
+        const value = (eq < 0 ? pair : pair.slice(eq + 1)).trim();
+        if (!name || name.length + value.length > 4096) continue;
+        let domain = host, hostOnly = true, secure = false, expired = false;
+        for (const a of attrs) {
+          const i = a.indexOf('=');
+          const k = (i < 0 ? a : a.slice(0, i)).trim().toLowerCase();
+          const v = i < 0 ? '' : a.slice(i + 1).trim();
+          if (k === 'domain' && v) {
+            const d = v.replace(/^\./, '').toLowerCase();
+            // Not this host's domain, or a bare top-level domain: the cookie is ignored, as browsers do.
+            if (!d.includes('.') || (host !== d && !host.endsWith(`.${d}`))) { domain = null; break; }
+            domain = d; hostOnly = false;
+          } else if (k === 'secure') secure = true;
+          else if (k === 'max-age' && /^-?\d+$/.test(v)) expired = Number(v) <= 0;
+          else if (k === 'expires' && !attrs.some((x) => /^\s*max-age\s*=/i.test(x))) { const t = Date.parse(v); expired = !Number.isNaN(t) && t <= Date.now(); }
+        }
+        if (!domain) continue;
+        const key = `${domain}|${name}`;
+        if (expired) { jar.delete(key); continue; }
+        if (!jar.has(key) && jar.size >= 50) continue;
+        jar.set(key, { name, value, domain, hostOnly, secure });
+      }
+    },
+    header(url) {
+      const host = url.hostname.toLowerCase();
+      return [...jar.values()]
+        .filter((c) => (c.hostOnly ? host === c.domain : host === c.domain || host.endsWith(`.${c.domain}`)) && (!c.secure || url.protocol === 'https:'))
+        .map((c) => `${c.name}=${c.value}`).join('; ');
+    },
+  };
+}
+
 // With redirect 'follow', a hop that timed out or was reset is tried once more (once per call, so the
 // worst case stays within the web section's budget): seen live, a login hop in a redirect chain
 // (mail.ru -> login.vk.ru) drops about one connection in three, which left the home page unread and its
@@ -146,15 +209,25 @@ export async function get(url, { redirect = 'manual', fetchHop = request, checkH
   if (redirect !== 'follow') return fetchHop(url);
   // Follow redirects by hand so every hop is checked against private address space (SSRF guard).
   let u = new URL(url);
+  const seen = new Set();
+  const jar = cookieJar();
   for (let hop = 0; hop < 5; hop++) {
+    const cookie = jar.header(u);
+    // A hop back to a URL already asked with the same cookies is a loop, not a long chain (a cookie-based
+    // bot check that never accepts this client), so the report says what happened. Asked again with a new
+    // cookie, as a browser would, the same URL is a new request.
+    const key = `${u.href} ${cookie}`;
+    if (seen.has(key)) throw new Error('it redirects in a loop, as cookie-based bot checks do');
+    seen.add(key);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('unsupported redirect');
     await checkHost(u.hostname);
     let r;
     for (;;) {
-      try { r = await fetchHop(u.href); break; } catch (e) {
+      try { r = await fetchHop(u.href, cookie ? { cookie } : undefined); break; } catch (e) {
         if (retries-- <= 0 || !['timed out', 'connection reset'].includes(tlsReason(e))) throw e;
       }
     }
+    jar.take(u, r.headers.getSetCookie?.() || []);
     const loc = r.headers.get('location');
     if (r.status >= 300 && r.status < 400 && loc) { r.body?.cancel().catch(() => {}); u = new URL(loc, u); continue; }
     r.finalUrl = u.href; // a constructed Response has no url of its own
@@ -182,11 +255,17 @@ export async function readCapped(r, max) {
 // Does a plain-HTTP request end up on HTTPS? Follows up to `hops` plain-HTTP redirects (e.g.
 // http://a.com -> http://www.a.com -> https://www.a.com), checking each new host is public.
 // Returns { upgraded, status } where status is the first response's status.
-export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost = assertPublicHost, hops = 4 } = {}) {
+// Cookies set along the way are sent back on later hops, as in get(): a cookie-based bot check on port 80
+// (a 307 to itself plus Set-Cookie, as 2gis.ru does on HTTPS) would otherwise read as 'answered 307
+// without redirecting to HTTPS' although every browser is sent on to https://.
+export async function httpUpgrade(domain, { fetchHop = (u, o) => request(u, o), checkHost = assertPublicHost, hops = 4 } = {}) {
   let u = new URL(`http://${domain}/`), first = null;
+  const jar = cookieJar();
   for (let i = 0; i < hops; i++) {
-    const r = await fetchHop(u.href);
+    const cookie = jar.header(u);
+    const r = await fetchHop(u.href, cookie ? { cookie } : undefined);
     r.body?.cancel?.().catch(() => {});
+    jar.take(u, r.headers.getSetCookie?.() || []);
     first ??= r.status;
     const loc = r.headers.get('location') || '';
     if (!(r.status >= 300 && r.status < 400 && loc)) return { upgraded: false, status: first };
@@ -200,13 +279,14 @@ export async function httpUpgrade(domain, { fetchHop = (u) => get(u), checkHost 
   return { upgraded: false, status: first };
 }
 
-// The HTTP->HTTPS check as visitors see it. A plain-HTTP 2xx is asked once more without the contact link
-// in the user agent: sites that serve crawlers over plain HTTP (duckduckgo.com) still redirect visitors,
+// The HTTP->HTTPS check as visitors see it. Plain HTTP that ends without reaching HTTPS (a 2xx, or
+// redirects that stay on http://) is asked once more with a browser-compatible user agent: sites that
+// serve crawlers or non-browsers over plain HTTP (duckduckgo.com, www.google.com) still redirect visitors,
 // and that redirect is what counts. Only an upgrade on the second try changes the answer.
 export async function upgradeCheck(domain, { fetchHop = request, checkHost } = {}) {
-  const r = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u), checkHost });
-  if (r.upgraded || r.status < 200 || r.status >= 300) return r;
-  const again = await httpUpgrade(domain, { fetchHop: (u) => fetchHop(u, { ua: UA_NO_LINK }), checkHost }).catch(() => null);
+  const r = await httpUpgrade(domain, { fetchHop: (u, o) => fetchHop(u, o), checkHost });
+  if (r.upgraded || r.status < 200 || r.status >= 400) return r;
+  const again = await httpUpgrade(domain, { fetchHop: (u, o) => fetchHop(u, { ...o, ua: UA_VISITOR }), checkHost }).catch(() => null);
   return again?.upgraded ? again : r;
 }
 
@@ -215,6 +295,46 @@ export async function upgradeCheck(domain, { fetchHop = request, checkHost } = {
 // An IPv4 address in the header (nic.ru sends "Server: 31.177.76.4") names a host, not a software version;
 // four numbers glued to a product name ("Kestrel/5.0.0.0", "Apache/2.4.6.1") are still a version.
 export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || '').replace(/(?<![\w./-])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])/g, ''));
+
+// The software-disclosure finding, or null. X-Powered-By exists only to advertise the framework, so any value
+// counts; Server counts only when it names a version, and a bare product name ('cloudflare', 'nginx') is
+// neither reported nor listed next to an X-Powered-By value (seen live: openai.com 'Headers reveal
+// cloudflare / Next.js', fix 'Remove version numbers' where none was sent). The fix names what was sent.
+export function bannerFinding(server, poweredBy) {
+  const srv = revealsVersion(server) ? String(server) : null;
+  const pb = String(poweredBy || '').trim() || null;
+  if (!srv && !pb) return null;
+  const fix = pb ? `Remove the X-Powered-By header${srv ? ' and the version number from Server' : ''}.` : 'Remove the version number from the Server header.';
+  return finding('web.banner', 'Software version disclosure', 'warn', `Headers reveal ${[srv, pb].filter(Boolean).join(' / ')}, which tells attackers what to target.`, fix, 0.5);
+}
+
+// A bot check served in place of the page, often with status 200 (or AWS WAF's 202), so its missing
+// headers would be graded as the site's. Returns the service's name or null. Cloudflare marks challenges
+// with cf-mitigated, AWS WAF with x-amzn-waf-action; Imperva (Incapsula) sends 200 with a page that only
+// loads its challenge script (seen live: ssi.gouv.fr, graded D on the challenge page's headers).
+export function botChallenge(headers, html = '') {
+  const h = (k) => String(headers?.get?.(k) || '');
+  if (/challenge/i.test(h('cf-mitigated'))) return 'Cloudflare';
+  if (/^(challenge|captcha)$/i.test(h('x-amzn-waf-action').trim())) return 'AWS WAF';
+  // Qrator answers its JavaScript check with 401, an empty page loading /__qrator/qauth.js and a
+  // qrator_jsr cookie (seen live: qrator.net graded D on that page's missing headers).
+  if (/(?:^|[\s,;])qrator_jsr=/i.test(h('set-cookie')) || /\/__qrator\/qauth/i.test(String(html || '').slice(0, 65536))) return 'Qrator';
+  const page = String(html || '').slice(0, 65536);
+  // Sucuri's JavaScript check is a 200 page whose script builds a cookie in sucuri_cloudproxy_js and reloads.
+  if (/\bsucuri_cloudproxy_js\b/.test(page)) return 'Sucuri';
+  // AWS WAF's challenge page is also served without x-amzn-waf-action (seen live: www.booking.com answers
+  // 202 with its own copy, graded C on that page's missing CSP/XCTO/frame headers). It runs the WAF script
+  // (AwsWafIntegration) in an empty challenge-container, or carries the stock page's gokuProps; a normal
+  // page that only uses the WAF SDK for its own requests has neither.
+  if (/\bAwsWafIntegration\b/.test(page) && (/id=["']?challenge-container\b/i.test(page) || /\bgokuProps\b/.test(page))) return 'AWS WAF';
+  // Normal Imperva pages also load an /_Incapsula_Resource script; only the block page frames its incident
+  // page (SWUDNSAI) or names an incident ID, and the JavaScript challenge is a tiny page whose empty body
+  // only loads that script.
+  if (/_Incapsula_Resource\?SWUDNSAI=/i.test(page) || /<iframe[^>]*id=["']?main-iframe[^>]*_Incapsula_Resource/i.test(page) || /Incapsula incident ID/i.test(page)
+    || (page.length < 2048 && /_Incapsula_Resource\?/i.test(page) && /<body[^>]*>\s*<\/body>/i.test(page))) return 'Imperva';
+  return null;
+}
+export const botCheckText = (name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name} bot check`;
 
 // Statuses a bot wall, WAF or geo-block answers with instead of the site: 406 (ModSecurity's default
 // block), 417 (the scanner sends no Expect header, so this refuses the client: outlook.com answers its
@@ -421,10 +541,14 @@ export function framingRestricted(xfo, csp) {
 // empty 'Contact:' tells researchers nothing), 'expired' when its Expires date has passed,
 // 'missing' otherwise. A missing or unreadable Expires is not held against the file. An HTML page
 // (a site answering every path with its home page or a soft 404) is not a security.txt (RFC 9116 3: text/plain).
+// 'nocontact': a file is served with other RFC 9116 fields, or a field naming a contact under another name,
+// but no usable Contact line (seen live: dropbox.com publishes 'Bug Bounty Contact: ...' and 'Hiring: ...'),
+// so it is there for people but tools that read the standard field find no way to report.
+const SECTXT_FIELD = /^(?:expires|encryption|acknowledg(?:e)?ments|canonical|policy|hiring|preferred-languages|csaf|contact|[a-z][\w -]*contact)[ \t]*:/im;
 export function securityTxtStatus(body, now = Date.now(), contentType = '') {
   const text = String(body || '');
   if (/html/i.test(String(contentType || '')) && /^\s*</.test(text)) return 'missing';
-  if (!/^contact:[ \t]*\S/im.test(text)) return 'missing';
+  if (!/^contact:[ \t]*\S/im.test(text)) return SECTXT_FIELD.test(text) ? 'nocontact' : 'missing';
   const m = text.match(/^expires:[ \t]*(\S+)/im);
   const exp = m ? Date.parse(m[1]) : NaN;
   return !Number.isNaN(exp) && exp < now ? 'expired' : 'ok';
@@ -477,6 +601,19 @@ export function skipReason(kind, domain, e) {
   if (kind === 'private') return `${domain} resolves to a non-public address`;
   const why = tlsReason(e);
   return why === 'timed out' || e?.code === 'ETIMEOUT' ? 'the DNS lookup timed out' : 'the DNS lookup did not complete';
+}
+
+// The plain-HTTP redirect finding when the HTTPS home page did not show the site. The same bot check
+// usually answers plain HTTP with 200 too (ssi.gouv.fr, seen live), and a site that refuses the scanner on
+// its HTTPS home page (403: an access-denied or geo-block wall, seen with hm.com's Akamai 'Access Denied'
+// from Russia) refuses plain HTTP the same way; either answer says nothing about the redirect visitors get.
+export function wallRedirect(findings, facts) {
+  const why = facts.botCheck ? { re: /answered (2\d\d) /, text: `${botCheckText(facts.botCheck)} guards this site` }
+    : facts.refused === 403 ? { re: /answered (40[13]) /, text: 'the HTTPS home page refused the scanner too (HTTP 403)' } : null;
+  return findings.map((f) => {
+    const m = why && f.id === 'web.redirect' && f.status === 'warn' && f.detail.match(why.re);
+    return m ? finding('web.redirect', 'HTTP upgrades to HTTPS', 'info', `Plain HTTP answered ${m[1]}, but ${why.text}, so the redirect could not be checked right now.`, null, 0) : f;
+  });
 }
 
 export async function scanWeb(domain) {
@@ -545,11 +682,15 @@ export async function scanWeb(domain) {
       // Only the headers are needed, unless the CSP or Referrer-Policy header is missing: browsers also honour
       // both when set in <meta> tags in the page's head, so the start of an HTML page is read for them.
       // A header, when sent, is what is judged.
-      const meta = (!r.headers.get('content-security-policy') || !r.headers.get('referrer-policy')) && r.status >= 200 && r.status < 300 && /html/i.test(r.headers.get('content-type') || '')
-        ? await readCapped(r, 65536).then((html) => ({ 'content-security-policy': metaCsp(html), 'referrer-policy': metaReferrer(html) }), () => ({}))
-        : (r.body?.cancel().catch(() => {}), {});
+      // An Imperva response (X-Iinfo) is also read, as its bot check can only be told from the page.
+      const html = (!r.headers.get('content-security-policy') || !r.headers.get('referrer-policy') || r.headers.get('x-iinfo')) && r.status >= 200 && r.status < 300 && /html/i.test(r.headers.get('content-type') || '')
+        ? await readCapped(r, 65536).catch(() => '')
+        : (r.body?.cancel().catch(() => {}), '');
+      const meta = html ? { 'content-security-policy': metaCsp(html), 'referrer-policy': metaReferrer(html) } : {};
       // A bot-protection, rate-limit or error page is not the site: its missing headers would be false fails.
-      if (r.status === 403 || refusedScan(r.status)) throw new Error(`HTTP ${r.status}`);
+      if (r.status === 403 || refusedScan(r.status)) { facts.refused = r.status; throw new Error(`HTTP ${r.status}`); }
+      const wall = botChallenge(r.headers, html);
+      if (wall) { facts.botCheck = wall; throw new Error(`${botCheckText(wall)} answered instead of the page`); }
       const h = r.headers;
       facts.status = r.status;
       // Redirected to another site (a parent brand, a hosting page): the headers judged below are that site's.
@@ -603,9 +744,8 @@ export async function scanWeb(domain) {
       const frame = framingRestricted(h.get('x-frame-options'), h.get('content-security-policy'));
       out.push(frame ? finding('web.h.frame', 'Clickjacking protection', 'pass', 'Framing is restricted.', null, 1)
         : finding('web.h.frame', 'Clickjacking protection', 'warn', 'Any site can frame these pages and trick clicks.', "Send X-Frame-Options: DENY or CSP frame-ancestors 'self'.", 1));
-      if (facts.poweredBy || revealsVersion(facts.server)) {
-        out.push(finding('web.banner', 'Software version disclosure', 'warn', `Headers reveal ${[facts.server, facts.poweredBy].filter(Boolean).join(' / ')}, which tells attackers what to target.`, 'Remove version numbers from Server and X-Powered-By.', 0.5));
-      }
+      const banner = bannerFinding(facts.server, facts.poweredBy);
+      if (banner) out.push(banner);
     } catch (e) {
       out.push(finding('web.headers', 'Security headers', 'info', `The home page could not be read (${readFailure(e)}).`, null, 0));
     }
@@ -621,9 +761,13 @@ export async function scanWeb(domain) {
         throw new Error(`HTTP ${r.status}`);
       }
       const body = r.ok ? await readCapped(r, 32768) : (r.body?.cancel().catch(() => {}), '');
+      const wall = r.ok && botChallenge(r.headers, body);
+      if (wall) throw new Error(`${botCheckText(wall)} answered instead of the file`);
       const st = r.ok ? securityTxtStatus(body, Date.now(), r.headers.get('content-type')) : 'missing';
       out.push(st === 'ok'
         ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'pass', 'Researchers know where to report problems.', null, 1)
+        : st === 'nocontact'
+        ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'security.txt is published but has no Contact field (RFC 9116 requires one), so tools that read it find no way to reach you.', 'Add a Contact: line (a mailto: or https: address) to /.well-known/security.txt, plus Expires.', 0.5)
         : st === 'expired'
         ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'security.txt has expired, so researchers are told not to trust its contact details.', 'Update the Expires date (at most a year ahead) and review the contacts.', 1)
         : finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'No security.txt: people who find a hole in your systems have no safe way to tell you.', 'Publish /.well-known/security.txt with Contact and Expires.', 1));
@@ -634,6 +778,8 @@ export async function scanWeb(domain) {
     return out;
   })([]);
 
-  for (const part of await Promise.all([upgradeP, headersP, securityTxtP])) out.push(...part);
+  const parts = await Promise.all([upgradeP, headersP, securityTxtP]);
+  parts[0] = wallRedirect(parts[0], facts);
+  for (const part of parts) out.push(...part);
   return { findings: out, facts };
 }

@@ -228,17 +228,58 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(308, 'HTTPS://a.com/') }) }), { upgraded: true, status: 308 });
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(302, '/login') }) }), { upgraded: false, status: 302 });
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(200) }) }), { upgraded: false, status: 200 });
+  // get() names a loop back to a URL already asked (2gis.ru: a 307 to itself, seen live); a long chain of
+  // new URLs is still 'too many redirects'.
+  const { get } = await import('../src/scan/web.js');
+  const ok = async () => {};
+  await assert.rejects(get('https://a.com/x', { redirect: 'follow', checkHost: ok, fetchHop: async (u) => res(307, u) }), /redirects in a loop/);
+  await assert.rejects(get('https://a.com/', { redirect: 'follow', checkHost: ok, fetchHop: site({ 'https://a.com/': res(302, '/b'), 'https://a.com/b': res(302, 'https://a.com/') }) }), /redirects in a loop/);
+  let n = 0;
+  await assert.rejects(get('https://a.com/', { redirect: 'follow', checkHost: ok, fetchHop: async () => res(307, `https://a.com/?rr=${++n}`) }), /too many redirects/);
+  // A cookie-based bot check (2gis.ru, seen live): a 307 to itself that sets a cookie answers the real page
+  // once the cookie is sent back; the same URL asked again with the same cookies is still a loop.
+  const asked = [];
+  const bounce = async (u, o) => {
+    asked.push(o?.cookie || '');
+    return o?.cookie === 'spid=1' ? res(404) : { ...res(307, u), headers: new Headers([['location', u], ['set-cookie', 'spid=1; Path=/; Secure']]) };
+  };
+  assert.equal((await get('https://a.com/.well-known/security.txt', { redirect: 'follow', checkHost: ok, fetchHop: bounce })).status, 404);
+  assert.deepEqual(asked, ['', 'spid=1']);
+  const sticky = async (u) => ({ ...res(307, u), headers: new Headers([['location', u], ['set-cookie', 'spid=1']]) });
+  await assert.rejects(get('https://a.com/x', { redirect: 'follow', checkHost: ok, fetchHop: sticky }), /redirects in a loop/);
+  const done = await get('https://a.com/', { redirect: 'follow', checkHost: ok, fetchHop: site({ 'https://a.com/': res(301, 'https://www.a.com/'), 'https://www.a.com/': res(200) }) });
+  assert.equal(done.finalUrl, 'https://www.a.com/');
   // redirect loop is bounded; private next hop rejects
   assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://a.com/') }) }), { upgraded: false, status: 301 });
   await assert.rejects(httpUpgrade('a.com', { checkHost, fetchHop: site({ 'http://a.com/': res(301, 'http://evil.internal/') }) }));
+  // A cookie-based bot check on port 80 (a 307 to itself plus Set-Cookie) is followed with the cookie sent
+  // back, as browsers do, so its redirect to HTTPS counts; a Secure cookie is not sent over http://.
+  const sent = [];
+  const plainBounce = async (u, o) => {
+    sent.push(o?.cookie || '');
+    return o?.cookie === 'rr=1' ? res(301, 'https://a.com/')
+      : { ...res(307, u), headers: new Headers([['location', u], ['set-cookie', 'rr=1; Path=/'], ['set-cookie', 'sec=1; Secure']]) };
+  };
+  assert.deepEqual(await httpUpgrade('a.com', { checkHost, fetchHop: plainBounce }), { upgraded: true, status: 307 });
+  assert.deepEqual(sent, ['', 'rr=1']);
 
-  // A site that serves crawlers (a user agent with a link) over plain HTTP but redirects visitors
-  // (duckduckgo.com, seen live) passes; one that answers 200 to both still warns; non-2xx is not re-asked.
+  // A site that serves crawlers or non-browsers over plain HTTP but redirects visitors (duckduckgo.com,
+  // www.google.com, seen live) passes; one that answers 200 to both still warns; 4xx/5xx is not re-asked.
   const { upgradeCheck } = await import('../src/scan/web.js');
+  const { UA_VISITOR } = await import('../src/scan/util.js');
   const uas = [];
   const byUa = (crawler, visitor) => async (u, { ua } = {}) => { uas.push(ua ?? 'default'); return ua ? visitor : crawler; };
   assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(200), res(301, 'https://a.com/')) }), { upgraded: true, status: 301 });
-  assert.deepEqual(uas, ['default', 'GNOSIS-ExposureScan/0.1 (passive public checks)']);
+  assert.deepEqual(uas, ['default', UA_VISITOR]);
+  assert.match(UA_VISITOR, /^Mozilla\/5\.0 .*Chrome\/.*GNOSIS-ExposureScan/);
+  // google.com: http://google.com -> http://www.google.com (200 for non-browsers) is asked again too.
+  const hops = (crawler, visitor) => async (u, { ua } = {}) => (ua ? visitor : crawler)[u];
+  assert.deepEqual(await upgradeCheck('g.com', { checkHost, fetchHop: hops(
+    { 'http://g.com/': res(301, 'http://www.g.com/'), 'http://www.g.com/': res(200) },
+    { 'http://g.com/': res(301, 'http://www.g.com/'), 'http://www.g.com/': res(302, 'https://www.g.com/') }) }), { upgraded: true, status: 301 });
+  assert.deepEqual(await upgradeCheck('g.com', { checkHost, fetchHop: hops(
+    { 'http://g.com/': res(301, 'http://www.g.com/'), 'http://www.g.com/': res(200) },
+    { 'http://g.com/': res(301, 'http://www.g.com/'), 'http://www.g.com/': res(200) }) }), { upgraded: false, status: 301 });
   assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(200), res(200)) }), { upgraded: false, status: 200 });
   uas.length = 0;
   assert.deepEqual(await upgradeCheck('a.com', { checkHost, fetchHop: byUa(res(403), res(301, 'https://a.com/')) }), { upgraded: false, status: 403 });
@@ -258,6 +299,82 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   // Four dotted numbers after a product name are a version, not an address.
   assert.equal(revealsVersion('Kestrel/5.0.0.0'), true);
   assert.equal(revealsVersion('Apache/2.4.6.1'), true);
+
+  // The banner finding lists only what leaks: a versionless Server is neither reported nor listed beside
+  // X-Powered-By (openai.com: 'cloudflare / Next.js' seen live), and the fix names what was sent.
+  const { bannerFinding } = await import('../src/scan/web.js');
+  assert.equal(bannerFinding('cloudflare', null), null);
+  assert.equal(bannerFinding(null, '  '), null);
+  let b = bannerFinding('cloudflare', 'Next.js');
+  assert.match(b.detail, /^Headers reveal Next\.js,/);
+  assert.equal(b.fix, 'Remove the X-Powered-By header.');
+  b = bannerFinding('nginx/1.18.0', 'PHP/8.1');
+  assert.match(b.detail, /reveal nginx\/1\.18\.0 \/ PHP\/8\.1,/);
+  assert.equal(b.fix, 'Remove the X-Powered-By header and the version number from Server.');
+  b = bannerFinding('Apache/2.4', null);
+  assert.equal(b.fix, 'Remove the version number from the Server header.');
+  assert.equal(b.status, 'warn');
+  assert.equal(b.weight, 0.5);
+
+  // Bot checks served in place of the page (often 200) are recognised, so their bare headers are not
+  // graded as the site's (ssi.gouv.fr behind Imperva, seen live); a normal page that loads Imperva's
+  // script is not a challenge.
+  const { botChallenge, botCheckText } = await import('../src/scan/web.js');
+  const H = (o) => new Headers(o);
+  const block = '<html style="height:100%"><head><META NAME="ROBOTS" CONTENT="NOINDEX, NOFOLLOW"></head><body style="margin:0px;height:100%"><iframe id="main-iframe" src="/_Incapsula_Resource?SWUDNSAI=31&xinfo=51-1&incident_id=5680" frameborder=0></iframe></body></html>';
+  const jsChallenge = '<html>\r\n<head>\r\n<META NAME="robots" CONTENT="noindex,nofollow">\r\n<script src="/_Incapsula_Resource?SWJIYLWA=5074a744">\r\n</script>\r\n<body>\r\n</body></html>\r\n';
+  const normal = `<html><head><title>Shop</title><script src="/_Incapsula_Resource?SWJIYLWA=5074a744"></script></head><body><h1>Welcome</h1>${'<p>text</p>'.repeat(300)}</body></html>`;
+  assert.equal(botChallenge(H({}), block), 'Imperva');
+  assert.equal(botChallenge(H({}), jsChallenge), 'Imperva');
+  assert.equal(botChallenge(H({}), 'Request unsuccessful. Incapsula incident ID: 1234'), 'Imperva');
+  assert.equal(botChallenge(H({}), normal), null);
+  assert.equal(botChallenge(H({}), '<html><body></body></html>'), null, 'an empty page alone is not a bot check');
+  assert.equal(botChallenge(H({ 'cf-mitigated': 'challenge' })), 'Cloudflare');
+  assert.equal(botChallenge(H({ 'x-amzn-waf-action': 'challenge' })), 'AWS WAF');
+  assert.equal(botChallenge(H({ 'x-amzn-waf-action': 'captcha' })), 'AWS WAF');
+  assert.equal(botChallenge(H({ server: 'cloudflare', 'x-amzn-requestid': '1' }), '<html></html>'), null);
+  assert.equal(botChallenge(null, null), null);
+  assert.equal(botChallenge(H({ server: 'Sucuri/Cloudproxy' }), "<html><head><script>var s={},u,c,U,r,i,l=0,a,e=eval,w=String.fromCharCode,sucuri_cloudproxy_js='',S='cz0i';</script></head><body></body></html>"), 'Sucuri');
+  assert.equal(botChallenge(H({ server: 'Sucuri/Cloudproxy', 'x-sucuri-id': '19012' }), '<html><body>a real page</body></html>'), null);
+  assert.equal(botChallenge(H({ 'set-cookie': 'qrator_jsr=v2.0.1797025877.561; Max-Age=300; Path=/' })), 'Qrator');
+  assert.equal(botChallenge(H({}), '<html><head><script src="/__qrator/qauth.js"></script></head><body></body></html>'), 'Qrator');
+  assert.equal(botChallenge(H({ server: 'QRATOR', 'set-cookie': 'session=1' }), '<html><body>shop</body></html>'), null, 'a page passed by Qrator is the site');
+  // AWS WAF's challenge page without x-amzn-waf-action (www.booking.com answers 202 with it, seen live) and
+  // the stock page (gokuProps); a page using the WAF SDK for its own fetches is the site.
+  assert.equal(botChallenge(H({ server: 'CloudFront' }), '<html><head><script>window.awsWafCookieDomainList = [\'booking.com\'];</script><script src="/__challenge_x/challenge.js"></script></head><body><div id="challenge-container"></div><script>AwsWafIntegration.getToken().then(() => { window.location.href = newHref; });</script></body></html>'), 'AWS WAF');
+  assert.equal(botChallenge(H({}), '<script>window.gokuProps = {"key":"AQID"};</script><script src="https://x.token.awswaf.com/x/challenge.js"></script><script>AwsWafIntegration.checkForceRefresh().then(() => window.location.reload(true));</script>'), 'AWS WAF');
+  assert.equal(botChallenge(H({}), `<html><head><script src="https://x.token.awswaf.com/x/challenge.js" defer></script></head><body><h1>Shop</h1><script>AwsWafIntegration.fetch('/api/cart')</script>${'<p>text</p>'.repeat(200)}</body></html>`), null);
+  assert.equal(botCheckText('Imperva'), 'an Imperva bot check');
+  assert.equal(botCheckText('AWS WAF'), 'an AWS WAF bot check');
+  assert.equal(botCheckText('Cloudflare'), 'a Cloudflare bot check');
+
+  // The plain-HTTP answer of a walled site is not graded: a 2xx next to a bot check (ssi.gouv.fr), a 401/403
+  // when the HTTPS home page refused the scanner with 403 too (hm.com's Akamai 'Access Denied', seen live).
+  const { wallRedirect } = await import('../src/scan/web.js');
+  const { finding } = await import('../src/scan/util.js');
+  const plain = (s) => [finding('web.redirect', 'HTTP upgrades to HTTPS', 'warn', `Plain HTTP answered ${s} without redirecting to HTTPS.`, 'Redirect every http:// request to https://.', 1)];
+  const walled = (s, facts) => wallRedirect(plain(s), facts)[0];
+  assert.match(walled(200, { botCheck: 'Cloudflare' }).detail, /^Plain HTTP answered 200, but a Cloudflare bot check guards this site, so the redirect could not be checked right now\.$/);
+  assert.equal(walled(200, { botCheck: 'Cloudflare' }).status, 'info');
+  assert.equal(walled(403, { botCheck: 'Cloudflare' }).status, 'warn');
+  const geo = walled(403, { refused: 403 });
+  assert.equal(geo.status, 'info');
+  assert.equal(geo.weight, 0);
+  assert.match(geo.detail, /answered 403, but the HTTPS home page refused the scanner too/);
+  assert.equal(walled(401, { refused: 403 }).status, 'info');
+  assert.equal(walled(200, { refused: 403 }).status, 'warn', 'a 200 over plain HTTP is still served to visitors');
+  assert.equal(walled(403, { refused: 429 }).status, 'warn', 'only a 403 wall on the home page counts');
+  assert.equal(walled(403, {}).status, 'warn');
+  const pass = finding('web.redirect', 'HTTP upgrades to HTTPS', 'pass', 'Plain HTTP redirects (301) to HTTPS.', null, 1);
+  assert.deepEqual(wallRedirect([pass], { refused: 403 }), [pass]);
+
+  // The scanner offers only classic key-exchange groups (www.baidu.com closes Node's post-quantum ClientHello,
+  // seen live); the list must stay valid for this OpenSSL, or every TLS connection would fail.
+  const { TLS_GROUPS } = await import('../src/scan/web.js');
+  const tlsMod = await import('node:tls');
+  assert.doesNotThrow(() => tlsMod.createSecureContext({ ecdhCurve: TLS_GROUPS }));
+  assert.doesNotMatch(TLS_GROUPS, /MLKEM|Kyber/i);
+  assert.match(TLS_GROUPS, /X25519/);
 });
 
 test('metaCsp: a CSP set in a <meta http-equiv> tag in the head counts, like the header', async () => {
@@ -605,7 +722,10 @@ test('tlsReason turns connection errors into short plain reasons', async () => {
   const { tlsReason } = await import('../src/scan/web.js');
   assert.equal(tlsReason({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 1.2.3.4:443' }), 'connection refused');
   assert.equal(tlsReason(new Error('TLS timed out')), 'timed out');
-  assert.equal(tlsReason({ code: 'EPROTO', message: 'D45E0000:error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure' }), 'TLS handshake failed');
+  assert.equal(tlsReason({ code: 'EPROTO', message: 'D45E0000:error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure' }), 'no cipher in common');
+  assert.equal(tlsReason({ code: 'ERR_SSL_MODULUS_TOO_SMALL', message: 'Diffie-Hellman routines:DH_check_params_ex:modulus too small' }), 'key exchange too weak');
+  assert.equal(tlsReason({ code: 'ERR_SSL_UNKNOWN_SECURITY_BITS', message: 'EVP_PKEY_get_security_bits:unknown security bits' }), 'key exchange too weak');
+  assert.equal(tlsReason({ code: 'EPROTO', message: 'ssl3_get_record:wrong version number' }), 'TLS handshake failed');
   assert.equal(tlsReason({ code: 'ECONNRESET' }), 'connection reset');
   assert.equal(tlsReason(null), '');
   // No route from the scanner (IPv6-only site, scanner without IPv6) and a resolver hiccup are not answers.
@@ -1024,6 +1144,11 @@ test('noHttpsFinding: both ports timing out is unreachable (info), a refusal or 
   assert.equal(noHttpsFinding('timed out', 'connection refused').status, 'fail');
   assert.equal(noHttpsFinding('connection refused', 'timed out').status, 'fail');
   assert.match(noHttpsFinding('connection refused').detail, /\(connection refused\)/);
+  // A handshake that fails is an answer on 443, not 'no HTTPS service' (dh480/rc4.badssl.com, seen live).
+  assert.match(noHttpsFinding('no cipher in common').detail, /^Port 443 answered, but the TLS handshake failed \(no cipher in common\)/);
+  assert.equal(noHttpsFinding('key exchange too weak', 'timed out').status, 'fail');
+  assert.equal(noHttpsFinding('key exchange too weak').weight, 3);
+  assert.match(noHttpsFinding('TLS handshake failed').detail, /^Port 443 answered/);
   // Seen live on a filtered network: both ports reset. That is the path, not the site.
   assert.equal(noHttpsFinding('connection reset', 'connection reset').status, 'info');
   assert.equal(noHttpsFinding('connection reset', 'timed out').status, 'info');
@@ -1207,4 +1332,32 @@ test('skipReason: plain words for a skipped website instead of the raw resolver 
   assert.equal(skipReason('unknown', 'a.com', { code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN a.com' }), 'the DNS lookup did not complete');
   assert.equal(skipReason('unknown', 'a.com', { code: 'ETIMEOUT', message: 'queryA ETIMEOUT a.com' }), 'the DNS lookup timed out');
   assert.doesNotMatch(skipReason('unknown', 'a.com', { code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN a.com' }), /getaddrinfo|EAI_/);
+});
+
+test('cookieJar sends cookies back along a redirect chain as a browser would', async () => {
+  const { cookieJar } = await import('../src/scan/web.js');
+  const jar = cookieJar();
+  const U = (s) => new URL(s);
+  jar.take(U('https://ozon.ru/'), [
+    'abt=1; path=/; domain=.ozon.ru; HttpOnly', // domain cookie: sent to www.ozon.ru too
+    'host=2; Path=/',                           // host-only: ozon.ru alone
+    'sec=3; Secure',                            // never over plain http
+    'evil=4; Domain=other.com',                 // another site's domain: ignored
+    'tld=5; Domain=ru',                         // a bare top-level domain: ignored
+    'gone=6; Max-Age=0',                        // deletion of a cookie never set
+    'noname',                                   // no name: ignored
+  ]);
+  assert.equal(jar.header(U('https://www.ozon.ru/x')), 'abt=1');
+  assert.equal(jar.header(U('https://ozon.ru/')), 'abt=1; host=2; sec=3');
+  assert.equal(jar.header(U('http://ozon.ru/')), 'abt=1; host=2');
+  assert.equal(jar.header(U('https://other.com/')), '');
+  assert.equal(jar.header(U('https://notozon.ru/')), '');
+  // A later Set-Cookie replaces the value; an expired one (Max-Age=0 or a past Expires) deletes it.
+  jar.take(U('https://ozon.ru/'), ['host=9', 'sec=; Expires=Thu, 01 Jan 1970 00:00:00 GMT']);
+  assert.equal(jar.header(U('https://ozon.ru/')), 'abt=1; host=9');
+  jar.take(U('https://www.ozon.ru/'), ['abt=; Domain=ozon.ru; Max-Age=0']);
+  assert.equal(jar.header(U('https://ozon.ru/')), 'host=9');
+  // Bounded: a hostile chain cannot grow it without limit.
+  jar.take(U('https://ozon.ru/'), Array.from({ length: 200 }, (_, i) => `c${i}=x`));
+  assert.ok(jar.header(U('https://ozon.ru/')).split('; ').length <= 50);
 });
