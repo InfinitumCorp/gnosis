@@ -52,7 +52,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   (or hours/seconds under a day), so one just short of the 180-day pass mark never reads as 180 days.
   A home page or security.txt answering 403/406/417/418/423/429/451/5xx (bot protection, WAF or JavaScript challenge,
   rate limit, legal block, outage) is reported as unreadable, not scored. A `Server` header holding only an IPv4
-  address names a host, not a software version, so it is not flagged. An untrusted certificate is reported with its reason in plain words (expired,
+  address names a host, not a software version, so it is not flagged; a `Server` header with no version (`cloudflare`, `nginx`) is neither flagged nor listed, while any `X-Powered-By` value is (it only advertises the framework), and the fix names the header actually sent. An untrusted certificate is reported with its reason in plain words (expired,
   does not cover the hostname, missing intermediate, self-signed).
 - Mail: an SPF record (or its redirect target) repeating `redirect=` or `exp=` is a permanent error for receivers
   (RFC 7208 6), so it is a fail.

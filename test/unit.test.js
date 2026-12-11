@@ -258,6 +258,22 @@ test('HTTP->HTTPS check follows plain-HTTP hops and checks each new host', async
   // Four dotted numbers after a product name are a version, not an address.
   assert.equal(revealsVersion('Kestrel/5.0.0.0'), true);
   assert.equal(revealsVersion('Apache/2.4.6.1'), true);
+
+  // The banner finding lists only what leaks: a versionless Server is neither reported nor listed beside
+  // X-Powered-By (openai.com: 'cloudflare / Next.js' seen live), and the fix names what was sent.
+  const { bannerFinding } = await import('../src/scan/web.js');
+  assert.equal(bannerFinding('cloudflare', null), null);
+  assert.equal(bannerFinding(null, '  '), null);
+  let b = bannerFinding('cloudflare', 'Next.js');
+  assert.match(b.detail, /^Headers reveal Next\.js,/);
+  assert.equal(b.fix, 'Remove the X-Powered-By header.');
+  b = bannerFinding('nginx/1.18.0', 'PHP/8.1');
+  assert.match(b.detail, /reveal nginx\/1\.18\.0 \/ PHP\/8\.1,/);
+  assert.equal(b.fix, 'Remove the X-Powered-By header and the version number from Server.');
+  b = bannerFinding('Apache/2.4', null);
+  assert.equal(b.fix, 'Remove the version number from the Server header.');
+  assert.equal(b.status, 'warn');
+  assert.equal(b.weight, 0.5);
 });
 
 test('metaCsp: a CSP set in a <meta http-equiv> tag in the head counts, like the header', async () => {

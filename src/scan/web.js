@@ -216,6 +216,18 @@ export async function upgradeCheck(domain, { fetchHop = request, checkHost } = {
 // four numbers glued to a product name ("Kestrel/5.0.0.0", "Apache/2.4.6.1") are still a version.
 export const revealsVersion = (v) => /\d+\.\d+/.test(String(v || '').replace(/(?<![\w./-])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])/g, ''));
 
+// The software-disclosure finding, or null. X-Powered-By exists only to advertise the framework, so any value
+// counts; Server counts only when it names a version, and a bare product name ('cloudflare', 'nginx') is
+// neither reported nor listed next to an X-Powered-By value (seen live: openai.com 'Headers reveal
+// cloudflare / Next.js', fix 'Remove version numbers' where none was sent). The fix names what was sent.
+export function bannerFinding(server, poweredBy) {
+  const srv = revealsVersion(server) ? String(server) : null;
+  const pb = String(poweredBy || '').trim() || null;
+  if (!srv && !pb) return null;
+  const fix = pb ? `Remove the X-Powered-By header${srv ? ' and the version number from Server' : ''}.` : 'Remove the version number from the Server header.';
+  return finding('web.banner', 'Software version disclosure', 'warn', `Headers reveal ${[srv, pb].filter(Boolean).join(' / ')}, which tells attackers what to target.`, fix, 0.5);
+}
+
 // Statuses a bot wall, WAF or geo-block answers with instead of the site: 406 (ModSecurity's default
 // block), 417 (the scanner sends no Expect header, so this refuses the client: outlook.com answers its
 // /mail/ page with 417 to non-browser clients), 418, 423 (nic.ru's JavaScript challenge page), 429 (rate
@@ -603,9 +615,8 @@ export async function scanWeb(domain) {
       const frame = framingRestricted(h.get('x-frame-options'), h.get('content-security-policy'));
       out.push(frame ? finding('web.h.frame', 'Clickjacking protection', 'pass', 'Framing is restricted.', null, 1)
         : finding('web.h.frame', 'Clickjacking protection', 'warn', 'Any site can frame these pages and trick clicks.', "Send X-Frame-Options: DENY or CSP frame-ancestors 'self'.", 1));
-      if (facts.poweredBy || revealsVersion(facts.server)) {
-        out.push(finding('web.banner', 'Software version disclosure', 'warn', `Headers reveal ${[facts.server, facts.poweredBy].filter(Boolean).join(' / ')}, which tells attackers what to target.`, 'Remove version numbers from Server and X-Powered-By.', 0.5));
-      }
+      const banner = bannerFinding(facts.server, facts.poweredBy);
+      if (banner) out.push(banner);
     } catch (e) {
       out.push(finding('web.headers', 'Security headers', 'info', `The home page could not be read (${readFailure(e)}).`, null, 0));
     }
