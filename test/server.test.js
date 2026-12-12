@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, refund, retryAfter, scanLimit, rateKey, publicOrigin, sealable, sealGaps, _sizesForTests } from '../server.js';
+import { handle, allow, refund, retryAfter, scanLimit, rateKey, publicOrigin, sealable, sealGaps, claimScan, _inflightForTests, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -373,4 +373,42 @@ test('GET /api/scan over the limit answers 429 with a Retry-After header', async
     srv.close();
     if (prev === undefined) delete process.env.GNOSIS_SCANS_PER_HOUR; else process.env.GNOSIS_SCANS_PER_HOUR = prev;
   }
+});
+
+test('claimScan: joining an identical running scan costs no rate-limit slot', async () => {
+  let release;
+  let starts = 0;
+  const start = () => { starts++; return new Promise((r) => { release = r; }); };
+  const key = 'claim-join.example|';
+  const first = claimScan(key, 'claim-ip', start, 1, 7_000_000_000);
+  assert.ok(first && first.chargedAt === 7_000_000_000);
+  assert.ok(_inflightForTests(key));
+  // The bucket is now at its limit of 1, but a second tab for the same scan still joins it, uncharged.
+  const second = claimScan(key, 'claim-ip', start, 1, 7_000_000_001);
+  assert.equal(second.job, first.job);
+  assert.equal(second.chargedAt, null);
+  // A different scan from the same bucket needs a slot and is refused.
+  assert.equal(claimScan('claim-other.example|', 'claim-ip', start, 1, 7_000_000_002), null);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(starts, 1);
+  release({ overall: { grade: 'A', score: 95 } });
+  assert.deepEqual(await second.job, { overall: { grade: 'A', score: 95 } });
+  assert.equal(_inflightForTests(key), false);
+});
+
+test('claimScan: a start function that throws synchronously rejects the job instead of escaping', async () => {
+  const claim = claimScan('claim-throw.example|', 'claim-throw-ip', () => { throw Object.assign(new Error('bad'), { status: 400 }); }, 5);
+  await assert.rejects(claim.job, /bad/);
+  assert.equal(_inflightForTests('claim-throw.example|'), false);
+});
+
+test('refund(ip, at) removes that exact slot, not a newer one from a concurrent request', () => {
+  const t = 8_000_000_000;
+  assert.equal(allow('refund-at', 2, t), true);
+  assert.equal(allow('refund-at', 2, t + 1000), true);
+  refund('refund-at', t); // the first request's scan was bad input
+  assert.equal(retryAfter('refund-at', t + 2000), 3599); // only the t + 1000 slot is still counted
+  refund('refund-at', t); // already gone: no-op
+  assert.equal(allow('refund-at', 2, t + 2000), true);
+  assert.equal(allow('refund-at', 2, t + 3000), false);
 });
