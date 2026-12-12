@@ -430,6 +430,33 @@ test('certFacts never throws on hostile certificate fields', async () => {
   assert.equal(certFacts({}, undefined).validTo, null);
 });
 
+test('certFinding: under 14 days left is a warn, except a short-lived certificate in the first two thirds of its life', async () => {
+  const { certFinding, certFacts } = await import('../src/scan/web.js');
+  const now = Date.parse('2026-12-12T00:00:00Z');
+  const day = 86400000;
+  const cert = (from, to, extra = {}) => ({ authorized: true, issuer: 'CA', validFrom: new Date(now + from * day).toISOString(), validTo: new Date(now + to * day).toISOString(), ...extra });
+  // A 90-day certificate 7 days from expiry is late (seen live: fb.com).
+  let f = certFinding(cert(-83, 7), now);
+  assert.equal(f.status, 'warn');
+  assert.match(f.detail, /expires in 7 day/);
+  // A six-day certificate (Let's Encrypt short-lived profile) issued a day ago is on time.
+  f = certFinding(cert(-1, 5), now);
+  assert.equal(f.status, 'pass');
+  assert.match(f.detail, /short-lived \(6 days\) and valid for 5 more day/);
+  // ...but past two thirds of its life it is not renewed in time.
+  assert.equal(certFinding(cert(-5, 1), now).status, 'warn');
+  // A long certificate far from expiry passes; an untrusted one fails whatever its dates.
+  assert.match(certFinding(cert(-10, 80), now).detail, /valid for 80 more days/);
+  assert.equal(certFinding(cert(-1, 5, { authorized: false, authError: 'CERT_HAS_EXPIRED' }), now).status, 'fail');
+  // Missing or unreadable start date: the plain 14-day rule.
+  assert.equal(certFinding({ authorized: true, validTo: new Date(now + 5 * day).toISOString(), validFrom: null }, now).status, 'warn');
+  assert.equal(certFinding({ authorized: true, validTo: null, validFrom: null }, now).status, 'pass');
+  // certFacts reads valid_from.
+  const sock = { authorized: true, getProtocol: () => 'TLSv1.3' };
+  assert.equal(certFacts(sock, { valid_from: 'Dec 10 00:00:00 2026 GMT', valid_to: 'Dec 16 00:00:00 2026 GMT' }).validFrom, '2026-12-10T00:00:00.000Z');
+  assert.equal(certFacts(sock, { valid_from: 'garbage' }).validFrom, null);
+});
+
 test('narrative query strips quotes and falls back to the domain name', async () => {
   const { scanNarrative } = await import('../src/scan/narrative.js');
   const urls = [];

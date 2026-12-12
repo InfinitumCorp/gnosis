@@ -11,14 +11,30 @@ import { assertPublicHost, finding, isPublicAddress, publicLookup, UA, UA_VISITO
 // inside the TLS connect callback would escape every try/catch and crash the process.
 export function certFacts(sock, c) {
   const d = c?.valid_to ? new Date(c.valid_to) : null;
+  const f = c?.valid_from ? new Date(c.valid_from) : null;
   return {
     authorized: !!sock.authorized,
     authError: sock.authorizationError ? String(sock.authorizationError) : null,
     protocol: sock.getProtocol?.() || null,
     issuer: c?.issuer?.O || c?.issuer?.CN || null,
     validTo: d && !Number.isNaN(d.getTime()) ? d.toISOString() : null,
+    validFrom: f && !Number.isNaN(f.getTime()) ? f.toISOString() : null,
     altNames: String(c?.subjectaltname || '').split(',').map((s) => s.trim().replace(/^DNS:/, '')).filter(Boolean),
   };
+}
+
+// The web.tls verdict for a certificate that was read. Under 14 days left is a warn, unless the
+// certificate is short-lived and still in the first two thirds of its life: Let's Encrypt's six-day
+// certificates (and other short-lifetime profiles) always have under 14 days left, and ACME clients renew
+// them at about two thirds of their lifetime, so only a short-lived certificate past that point is late.
+export function certFinding(cert, now = Date.now()) {
+  const left = cert.validTo ? Date.parse(cert.validTo) - now : null;
+  const days = left === null ? null : Math.floor(left / 86400000);
+  const life = cert.validFrom && cert.validTo ? Date.parse(cert.validTo) - Date.parse(cert.validFrom) : null;
+  const shortOnTime = life !== null && life > 0 && life < 14 * 86400000 && left >= life / 3;
+  if (!cert.authorized) return finding('web.tls', 'HTTPS certificate', 'fail', `The certificate is not trusted (${certErrorText(cert.authError)}).`, 'Install a certificate from a public CA that covers this hostname.', 3);
+  if (days !== null && days < 14 && !shortOnTime) return finding('web.tls', 'HTTPS certificate', 'warn', `Trusted, but it expires in ${days} day(s).`, 'Renew now and automate renewal.', 3);
+  return finding('web.tls', 'HTTPS certificate', 'pass', `Trusted certificate from ${cert.issuer || 'a public CA'}${days === null ? '' : shortOnTime ? `, short-lived (${Math.round(life / 86400000)} days) and valid for ${days} more day(s)` : `, valid for ${days} more days`}.`, null, 3);
 }
 
 // Node refuses TLS 1.0/1.1 by default, so a legacy-only server would look like "no HTTPS at all" and the
@@ -733,10 +749,7 @@ export async function scanWeb(domain) {
     out.push(noHttpsFinding(facts.tlsReason, facts.httpReason));
   } else {
     facts.tls = cert;
-    const days = cert.validTo ? Math.floor((Date.parse(cert.validTo) - Date.now()) / 86400000) : null;
-    if (!cert.authorized) out.push(finding('web.tls', 'HTTPS certificate', 'fail', `The certificate is not trusted (${certErrorText(cert.authError)}).`, 'Install a certificate from a public CA that covers this hostname.', 3));
-    else if (days !== null && days < 14) out.push(finding('web.tls', 'HTTPS certificate', 'warn', `Trusted, but it expires in ${days} day(s).`, 'Renew now and automate renewal.', 3));
-    else out.push(finding('web.tls', 'HTTPS certificate', 'pass', `Trusted certificate from ${cert.issuer || 'a public CA'}${days === null ? '' : `, valid for ${days} more days`}.`, null, 3));
+    out.push(certFinding(cert));
     if (cert.protocol && /TLSv1(\.1)?$/.test(cert.protocol)) out.push(finding('web.tlsver', 'Modern TLS', 'fail', `Negotiated ${cert.protocol}, which is deprecated.`, 'Disable TLS 1.0 and 1.1.', 2));
     else if (cert.protocol) out.push(finding('web.tlsver', 'Modern TLS', 'pass', `Negotiated ${cert.protocol}.`, null, 1));
   }
