@@ -1388,3 +1388,12 @@ test('cookieJar sends cookies back along a redirect chain as a browser would', a
   jar.take(U('https://ozon.ru/'), Array.from({ length: 200 }, (_, i) => `c${i}=x`));
   assert.ok(jar.header(U('https://ozon.ru/')).split('; ').length <= 50);
 });
+
+test('cookieJar handles empty and malformed cookie inputs safely', async () => {
+  const { cookieJar } = await import('../src/scan/web.js');
+  const jar = cookieJar();
+  const U = (s) => new URL(s);
+  jar.take(U('https://example.com/'), null);
+  jar.take(U('https://example.com/'), ['', '   ', 'foo', '=bar']);
+  assert.equal(jar.header(U('https://example.com/')), '');
+});
