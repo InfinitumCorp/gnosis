@@ -1397,3 +1397,34 @@ test('cookieJar sends cookies back along a redirect chain as a browser would', a
   jar.take(U('https://ozon.ru/'), Array.from({ length: 200 }, (_, i) => `c${i}=x`));
   assert.ok(jar.header(U('https://ozon.ru/')).split('; ').length <= 50);
 });
+
+test('cliReport prints the AI summary and shows terminal control characters as visible escapes', async () => {
+  const { cliReport, terminalText } = await import('../src/cli-report.js');
+  const r = {
+    domain: 'example.com', durationMs: 1234,
+    overall: { grade: 'B', score: 80 }, pillars: { self: { grade: 'B' }, enemy: { grade: '–' } },
+    aiSummary: { text: 'Line one.\nLine two \u001b]0;pwned\u0007 done.', provider: 'google', model: 'gemini-x' },
+    sections: { mail: { title: 'Email impersonation', grade: 'C', findings: [{ status: 'warn', title: 'SPF', detail: 'Record "v=spf1 \u001b[2J\u001b[H -all"\r\nend' }] } },
+    priorities: [{ title: 'SPF', fix: 'Fix it\u202e.' }],
+  };
+  const out = cliReport(r);
+  assert.equal(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e]/.test(out), false, 'no raw control or bidi characters reach the terminal');
+  assert.match(out, /Summary \(google gemini-x\):\n {2}Line one\.\n {2}Line two \\u001b\]0;pwned\\u0007 done\./);
+  assert.match(out, /warn {2}SPF: Record "v=spf1 \\u001b\[2J\\u001b\[H -all" {2}end/);
+  assert.match(out, /- SPF: Fix it\\u202e\./);
+  // No summary: no Summary block; plain text passes through unchanged.
+  assert.doesNotMatch(cliReport({ ...r, aiSummary: undefined }), /Summary/);
+  assert.equal(terminalText('Plain — текст ✓'), 'Plain — текст ✓');
+  assert.equal(terminalText(null), '');
+});
+
+test('aiAllowed: military scans are not sent to the AI summary provider unless GNOSIS_MIL_AI=1', async () => {
+  const { aiAllowed } = await import('../src/scan/index.js');
+  assert.equal(aiAllowed('business', true, {}), true);
+  assert.equal(aiAllowed('civilian', true, {}), true);
+  assert.equal(aiAllowed('business', false, {}), false); // offline: never
+  assert.equal(aiAllowed('military', true, {}), false);
+  assert.equal(aiAllowed('military', true, { GNOSIS_MIL_AI: 'true' }), false); // only the exact opt-in
+  assert.equal(aiAllowed('military', true, { GNOSIS_MIL_AI: '1' }), true);
+  assert.equal(aiAllowed('military', false, { GNOSIS_MIL_AI: '1' }), false);
+});

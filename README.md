@@ -10,7 +10,9 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - `npm run scan -- example.com` - one scan from the command line (needs network). Input may be a URL or an
   internationalized name (`münchen.de` is scanned as `xn--mnchen-3ya.de`); bad input, or a name with no
   DNS records at all (typo, lapsed domain), is refused (HTTP 400; CLI exit code 2), as are IP addresses and
-  special-use names (`.local`, `.internal`, `.arpa`, `.onion`, `.alt`, ...). The server answers `GET` and `HEAD` only
+  special-use names (`.local`, `.internal`, `.arpa`, `.onion`, `.alt`, ...). The CLI prints the AI summary when
+  one was written, and shows control characters in any printed text (site-controlled DNS/security.txt values, model
+  output) as visible `\uXXXX` escapes, so a scanned site cannot drive your terminal. The server answers `GET` and `HEAD` only
   (`HEAD` is refused on `/api/scan` and `/api/seal` so it cannot start a scan).
 - `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
 - `npm run verify-audit -- [file] [--expect-head <hash>]` - checks the hash chain of the MIL audit log (default: `GNOSIS_AUDIT_FILE`,
@@ -63,7 +65,9 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   A home page or security.txt answering 403/406/417/418/423/429/451/5xx (bot protection, WAF or JavaScript challenge,
   rate limit, legal block, outage) is reported as unreadable, not scored. So is a bot check served in place of the page, often with status 200: Cloudflare (`cf-mitigated: challenge`), AWS WAF (`x-amzn-waf-action`, or its challenge page served without that header, as www.booking.com does with status 202), Qrator's 401 JavaScript check (`qrator_jsr` cookie, `/__qrator/qauth.js`, seen with qrator.net) Sucuri's JavaScript check (`sucuri_cloudproxy_js`) and Imperva/Incapsula's block or JavaScript-challenge page (seen with ssi.gouv.fr); a plain-HTTP 2xx from such a site is then not graded as a missing HTTPS redirect. Likewise, when the HTTPS home page refuses the scanner with 403 (an access-denied or geo-block wall, seen with hm.com's Akamai "Access Denied"), a 401/403 on plain HTTP is that same wall and is reported as unchecked, not as a missing redirect. A `Server` header holding only an IPv4
   address names a host, not a software version, so it is not flagged; a `Server` header with no version (`cloudflare`, `nginx`) is neither flagged nor listed, while any `X-Powered-By` value is (it only advertises the framework), and the fix names the header actually sent. An untrusted certificate is reported with its reason in plain words (expired,
-  does not cover the hostname, missing intermediate, self-signed).
+  does not cover the hostname, missing intermediate, self-signed). A trusted certificate with under 14 days left is a warn, except a
+  short-lived one (a lifetime under 14 days, such as Let's Encrypt's six-day certificates) still in the first two thirds of its life,
+  when ACME clients renew it; past that point it is late and warned like any other.
 - Mail: an SPF record (or its redirect target) repeating `redirect=` or `exp=` is a permanent error for receivers
   (RFC 7208 6), so it is a fail.
   An `_mta-sts` record without a valid `id=` (1-32 letters or digits) is a warning, as senders ignore it.
@@ -81,7 +85,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 
 
 ## Google free AI (Gemini free tier)
-When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-language `aiSummary` written by Google's Gemini API free tier (key from the AI Studio project on theinfinitumcorp@gmail.com; see `.env.example`). Models are chosen automatically ("auto/best"): the model list is fetched and cached ~6 h, ranked by tier, and on 429/403/404/5xx/timeout the next model is tried. With no key, on any failure, or when the summary takes longer than `GNOSIS_AI_SUMMARY_MS` (default 30 s), the scan is returned unchanged.
+When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-language `aiSummary` written by Google's Gemini API free tier (key from the AI Studio project on theinfinitumcorp@gmail.com; see `.env.example`). Models are chosen automatically ("auto/best"): the model list is fetched and cached ~6 h, ranked by tier, and on 429/403/404/5xx/timeout the next model is tried. With no key, on any failure, or when the summary takes longer than `GNOSIS_AI_SUMMARY_MS` (default 30 s), the scan is returned unchanged. The military edition sends no findings to an AI provider (no `aiSummary`) unless `GNOSIS_MIL_AI=1` opts in, e.g. for a provider run on premises.
 
 - The key stays on the server; clients never hold it.
 - Only the public scan result is sent. Never send end-to-end-encrypted content or keys to a model. The free tier lets Google use prompts to improve its products.
