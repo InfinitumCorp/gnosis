@@ -554,6 +554,21 @@ export function securityTxtStatus(body, now = Date.now(), contentType = '') {
   return !Number.isNaN(exp) && exp < now ? 'expired' : 'ok';
 }
 
+// Where else to look for security.txt when the scanned host has none: the HTTPS host the home page leads to,
+// when it belongs to the same domain (seen live: lufthansa.com answers /.well-known/security.txt with a
+// 200 HTML maintenance page while its home page redirects to www.lufthansa.com, which publishes a valid
+// file). Researchers follow the site to where it lives, so that file counts. Returns the host, or null when
+// the home page stayed on `host`, left the domain (another company's file says nothing about this one) or
+// ended on plain HTTP.
+export function securityTxtHomeHost(domain, host, finalUrl) {
+  let u;
+  try { u = new URL(String(finalUrl || '')); } catch { return null; }
+  const h = u.hostname.toLowerCase();
+  const base = String(domain || '').toLowerCase();
+  if (u.protocol !== 'https:' || h === String(host || '').toLowerCase()) return null;
+  return h === base || h.endsWith(`.${base}`) ? h : null;
+}
+
 // A present HSTS header judged by its max-age. max-age=0 (or none readable) tells browsers to forget
 // HSTS for the site (RFC 6797 6.1.1), so it protects nothing.
 // plain: the header came on a plain-HTTP page (the HTTPS home page redirected there), and browsers
@@ -616,6 +631,57 @@ export function wallRedirect(findings, facts) {
   });
 }
 
+// security.txt as it is fetched: its status ('ok' | 'nocontact' | 'expired' | 'missing'), or a throw when
+// the answer says nothing about the file (blocked, failed, a bot check).
+async function readSecurityTxt(h) {
+  const r = await get(`https://${h}/.well-known/security.txt`, { redirect: 'follow' });
+  // Blocked or failing (WAF 401/403, a refusedScan status) says nothing about whether the file exists.
+  if (r.status === 401 || r.status === 403 || refusedScan(r.status)) {
+    r.body?.cancel().catch(() => {});
+    throw new Error(`HTTP ${r.status}`);
+  }
+  const body = r.ok ? await readCapped(r, 32768) : (r.body?.cancel().catch(() => {}), '');
+  const wall = r.ok && botChallenge(r.headers, body);
+  if (wall) throw new Error(`${botCheckText(wall)} answered instead of the file`);
+  return r.ok ? securityTxtStatus(body, Date.now(), r.headers.get('content-type')) : 'missing';
+}
+
+// The security.txt finding(s) for `host`. homeUrl() resolves to where the home page ended up (or null);
+// it is only awaited when the host itself has no file. `read` is injectable for tests.
+export async function securityTxtCheck(domain, host, homeUrl = async () => null, read = readSecurityTxt) {
+  const out = [];
+  const title = 'Vulnerability disclosure (security.txt)';
+  try {
+    let st = await read(host);
+    let at = null;
+    if (st === 'missing') {
+      const alt = securityTxtHomeHost(domain, host, await homeUrl());
+      if (alt) {
+        // The site lives there, so a blocked or failed read there leaves the check unanswered (seen live:
+        // autodesk.com has no file on the apex, and www.autodesk.com refuses this scanner with 403).
+        let st2;
+        try { st2 = await read(alt); } catch (e) {
+          out.push(finding('web.securitytxt', title, 'info', `security.txt could not be read right now on ${alt}, where the home page leads (${readFailure(e)}).`, null, 0));
+          return out;
+        }
+        if (st2 !== 'missing') { st = st2; at = alt; }
+      }
+    }
+    const where = at ? ` (on ${at}, where the home page leads)` : '';
+    out.push(st === 'ok'
+      ? finding('web.securitytxt', title, 'pass', `Researchers know where to report problems${where}.`, null, 1)
+      : st === 'nocontact'
+      ? finding('web.securitytxt', title, 'warn', `security.txt is published${where} but has no Contact field (RFC 9116 requires one), so tools that read it find no way to reach you.`, 'Add a Contact: line (a mailto: or https: address) to /.well-known/security.txt, plus Expires.', 0.5)
+      : st === 'expired'
+      ? finding('web.securitytxt', title, 'warn', `security.txt${where} has expired, so researchers are told not to trust its contact details.`, 'Update the Expires date (at most a year ahead) and review the contacts.', 1)
+      : finding('web.securitytxt', title, 'warn', 'No security.txt: people who find a hole in your systems have no safe way to tell you.', 'Publish /.well-known/security.txt with Contact and Expires.', 1));
+  } catch (e) {
+    // Report it rather than silently dropping the check (timeouts here are usually transient).
+    out.push(finding('web.securitytxt', title, 'info', `security.txt could not be read right now (${readFailure(e)}).`, null, 0));
+  }
+  return out;
+}
+
 export async function scanWeb(domain) {
   const out = [];
   const facts = { host: domain };
@@ -676,9 +742,11 @@ export async function scanWeb(domain) {
   }
 
   // Security headers on the home page (follow redirects, but only to public hosts).
+  let homeUrl = null; // where the home page ended up (even on a 403), for the security.txt fallback
   const headersP = !cert ? [] : (async (out) => {
     try {
       const r = await get(`https://${host}/`, { redirect: 'follow' });
+      homeUrl = r.finalUrl || null;
       // Only the headers are needed, unless the CSP or Referrer-Policy header is missing: browsers also honour
       // both when set in <meta> tags in the page's head, so the start of an HTML page is read for them.
       // A header, when sent, is what is judged.
@@ -752,31 +820,7 @@ export async function scanWeb(domain) {
     return out;
   })([]);
 
-  const securityTxtP = !cert ? [] : (async (out) => {
-    try {
-      const r = await get(`https://${host}/.well-known/security.txt`, { redirect: 'follow' });
-      // Blocked or failing (WAF 401/403, a refusedScan status) says nothing about whether the file exists.
-      if (r.status === 401 || r.status === 403 || refusedScan(r.status)) {
-        r.body?.cancel().catch(() => {});
-        throw new Error(`HTTP ${r.status}`);
-      }
-      const body = r.ok ? await readCapped(r, 32768) : (r.body?.cancel().catch(() => {}), '');
-      const wall = r.ok && botChallenge(r.headers, body);
-      if (wall) throw new Error(`${botCheckText(wall)} answered instead of the file`);
-      const st = r.ok ? securityTxtStatus(body, Date.now(), r.headers.get('content-type')) : 'missing';
-      out.push(st === 'ok'
-        ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'pass', 'Researchers know where to report problems.', null, 1)
-        : st === 'nocontact'
-        ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'security.txt is published but has no Contact field (RFC 9116 requires one), so tools that read it find no way to reach you.', 'Add a Contact: line (a mailto: or https: address) to /.well-known/security.txt, plus Expires.', 0.5)
-        : st === 'expired'
-        ? finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'security.txt has expired, so researchers are told not to trust its contact details.', 'Update the Expires date (at most a year ahead) and review the contacts.', 1)
-        : finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'warn', 'No security.txt: people who find a hole in your systems have no safe way to tell you.', 'Publish /.well-known/security.txt with Contact and Expires.', 1));
-    } catch (e) {
-      // Report it rather than silently dropping the check (timeouts here are usually transient).
-      out.push(finding('web.securitytxt', 'Vulnerability disclosure (security.txt)', 'info', `security.txt could not be read right now (${readFailure(e)}).`, null, 0));
-    }
-    return out;
-  })([]);
+  const securityTxtP = !cert ? [] : securityTxtCheck(domain, host, async () => { await headersP; return homeUrl; });
 
   const parts = await Promise.all([upgradeP, headersP, securityTxtP]);
   parts[0] = wallRedirect(parts[0], facts);
