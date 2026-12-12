@@ -15,6 +15,12 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   output) as visible `\uXXXX` escapes, so a scanned site cannot drive your terminal. The server answers `GET` and `HEAD` only
   (`HEAD` is refused on `/api/scan` and `/api/seal` so it cannot start a scan).
 - `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
+- `npm run verify-audit -- [file] [--expect-head <hash>]` - checks the hash chain of the MIL audit log (default: `GNOSIS_AUDIT_FILE`,
+  else `gnosis-audit.jsonl`). Exit 0: intact, printing the entry count and the head hash; 1: broken, naming
+  the first bad line; 2: could not check (no such file, or a sealed log without `GNOSIS_MASTER_KEY`). Entries
+  removed from the end leave a valid chain, so keep the head hash outside the server and check that a later
+  log still contains it with `--expect-head <hash>` (exit 1 if that entry is gone). A line cut short by a crash or full disk stays in the file (and is reported); the
+  next entry starts on a new line, chained onto the last whole one.
 - Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
   `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log of every scan attempt: run, cached, failed, or refused as out of scope or over the rate limit; no analytics, no public seals).
   Sign-in is checked at the Cumulus://ID userinfo endpoint: a rejected token is 401, but an issuer that is down
@@ -30,6 +36,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
   IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
+  Over the limit (`GNOSIS_SCANS_PER_HOUR`, default 12), `/api/scan` answers 429 with `Retry-After` set to the
+  seconds until the oldest counted scan leaves the hour window.
 
 ## Data sources (what a scan contacts)
 - DNS: Cloudflare and Google DNS-over-HTTPS, then the system resolver. Subdomains inherit CAA, NS and

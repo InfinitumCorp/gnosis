@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, refund, scanLimit, rateKey, publicOrigin, sealable, sealGaps, _sizesForTests } from '../server.js';
+import { handle, allow, refund, retryAfter, scanLimit, rateKey, publicOrigin, sealable, sealGaps, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -346,4 +346,31 @@ test('badge cache-control never outlives the seal', async () => {
     assert.equal(bad.status, 200);
     assert.equal(bad.headers.get('cache-control'), 'public, max-age=3600');
   } finally { srv.close(); }
+});
+
+test('retryAfter: seconds until the oldest counted scan leaves the hour window', () => {
+  const t0 = 5_000_000_000;
+  assert.equal(retryAfter('ra-none', t0), 3600); // nothing counted (e.g. limit 0): a full hour
+  assert.equal(allow('ra-ip', 2, t0), true);
+  assert.equal(allow('ra-ip', 2, t0 + 600_000), true);
+  assert.equal(allow('ra-ip', 2, t0 + 900_000), false);
+  assert.equal(retryAfter('ra-ip', t0 + 900_000), 2700); // oldest at t0 expires at t0 + 3600 s
+  assert.equal(retryAfter('ra-ip', t0 + 3_599_999), 1); // rounds up, never 0
+  assert.equal(retryAfter('ra-ip', t0 + 3_600_000), 600); // t0 gone; next oldest (+600 s) expires at +4200 s
+});
+
+test('GET /api/scan over the limit answers 429 with a Retry-After header', async () => {
+  const prev = process.env.GNOSIS_SCANS_PER_HOUR;
+  process.env.GNOSIS_SCANS_PER_HOUR = '0';
+  const srv = http.createServer(handle);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const res = await fetch(`http://127.0.0.1:${srv.address().port}/api/scan?domain=ratelimit-retry-test.com`);
+    assert.equal(res.status, 429);
+    const ra = Number(res.headers.get('retry-after'));
+    assert.ok(Number.isInteger(ra) && ra >= 1 && ra <= 3600, `retry-after ${ra}`);
+  } finally {
+    srv.close();
+    if (prev === undefined) delete process.env.GNOSIS_SCANS_PER_HOUR; else process.env.GNOSIS_SCANS_PER_HOUR = prev;
+  }
 });

@@ -88,6 +88,15 @@ export function allow(ip, limit = scanLimit(), now = Date.now()) {
   list.push(now); hits.set(ip, list); return true;
 }
 
+// Seconds until the oldest counted scan for this bucket leaves the one-hour window, for the Retry-After
+// header on a 429. At least 1 (a header of 0 invites an immediate retry loop); with a limit of 0 nothing
+// ever frees up, so the full hour is reported.
+export function retryAfter(ip, now = Date.now()) {
+  const live = (hits.get(ip) || []).filter((t) => now - t < 3600000);
+  if (!live.length) return 3600;
+  return Math.max(1, Math.ceil((Math.min(...live) + 3600000 - now) / 1000));
+}
+
 // The rate-limit bucket for a client address. One IPv6 subscriber or cloud VM is handed a whole /64, so
 // counting single IPv6 addresses would let one client rotate through endless free scans: IPv6 is counted
 // per /64, and an IPv4-mapped address (::ffff:1.2.3.4, as a dual-stack socket reports it) as its IPv4.
@@ -215,7 +224,7 @@ export async function handle(req, res) {
       const ip = rateKey(clientIp(req));
       if (!allow(ip)) {
         if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.refused', reason: 'rate-limit', domain, sub: who?.sub || null, ip: clientIp(req) });
-        return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' });
+        return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' }, { 'retry-after': String(retryAfter(ip)) });
       }
       // Identical scans already running are shared rather than started again (each one queues GDELT calls).
       let job = inflight.get(key);
