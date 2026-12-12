@@ -1408,3 +1408,14 @@ test('cliReport prints the AI summary and shows terminal control characters as v
   assert.equal(terminalText('Plain — текст ✓'), 'Plain — текст ✓');
   assert.equal(terminalText(null), '');
 });
+
+test('aiAllowed: military scans are not sent to the AI summary provider unless GNOSIS_MIL_AI=1', async () => {
+  const { aiAllowed } = await import('../src/scan/index.js');
+  assert.equal(aiAllowed('business', true, {}), true);
+  assert.equal(aiAllowed('civilian', true, {}), true);
+  assert.equal(aiAllowed('business', false, {}), false); // offline: never
+  assert.equal(aiAllowed('military', true, {}), false);
+  assert.equal(aiAllowed('military', true, { GNOSIS_MIL_AI: 'true' }), false); // only the exact opt-in
+  assert.equal(aiAllowed('military', true, { GNOSIS_MIL_AI: '1' }), true);
+  assert.equal(aiAllowed('military', false, { GNOSIS_MIL_AI: '1' }), false);
+});
