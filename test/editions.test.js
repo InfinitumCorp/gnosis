@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { currentEdition, inScope, allowedDomains, publicConfig, EDITIONS } from '../src/edition.js';
 import { audit, verifyAudit, _resetAuditForTests } from '../src/audit.js';
-import { whoIs, userinfoUrl } from '../src/auth.js';
+import { whoIs, userinfoUrl, clearAuthCache } from '../src/auth.js';
 import { parseAnswer } from '../src/scan/resolve.js';
 import { cleanEnv } from '../src/env.js';
 
@@ -126,6 +126,30 @@ test('sign-in check asks the Cumulus://ID userinfo endpoint and rejects junk', a
   const offline = async () => { throw new TypeError('fetch failed'); };
   await assert.rejects(whoIs(req('Bearer ' + 'e'.repeat(40)), { fetchImpl: offline }), (e) => e.status === 503 && /could not be reached/.test(e.message));
   assert.equal((await whoIs(req('Bearer ' + 'e'.repeat(40)), { fetchImpl: ok })).sub, 'u1', 'an outage is not cached');
+});
+
+test('a rejected token is remembered briefly; throttling and unreadable answers are not', async () => {
+  clearAuthCache();
+  const req = (t) => ({ headers: { authorization: 'Bearer ' + t } });
+  let calls = 0;
+  const rejected = async () => { calls++; return { ok: false, status: 401, json: async () => ({}) }; };
+  const tok = 'r'.repeat(40);
+  assert.equal(await whoIs(req(tok), { fetchImpl: rejected }), null);
+  assert.equal(await whoIs(req(tok), { fetchImpl: rejected }), null);
+  assert.equal(calls, 1, 'a replayed rejected token does not reach the issuer again');
+  calls = 0;
+  const noSub = async () => { calls++; return { ok: true, status: 200, json: async () => ({ email: 'x@y' }) }; };
+  await whoIs(req('s'.repeat(40)), { fetchImpl: noSub });
+  await whoIs(req('s'.repeat(40)), { fetchImpl: noSub });
+  assert.equal(calls, 1, 'an answer without a subject is a rejection');
+  const ok = async () => ({ ok: true, status: 200, json: async () => ({ sub: 'u9' }) });
+  const throttled = async () => ({ ok: false, status: 429, json: async () => ({}) });
+  await assert.rejects(whoIs(req('t'.repeat(40)), { fetchImpl: throttled }), (e) => e.status === 503);
+  assert.equal((await whoIs(req('t'.repeat(40)), { fetchImpl: ok })).sub, 'u9', 'throttling is not cached as a rejection');
+  const garbled = async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad json'); } });
+  assert.equal(await whoIs(req('g'.repeat(40)), { fetchImpl: garbled }), null);
+  assert.equal((await whoIs(req('g'.repeat(40)), { fetchImpl: ok })).sub, 'u9', 'an unreadable answer is not cached');
+  clearAuthCache();
 });
 
 test('DNS-over-HTTPS answers parse for every record type', () => {
