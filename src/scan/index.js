@@ -18,6 +18,12 @@ export const settle = async (label, p, ms = SECTION_MS) => {
   try { return await withTimeout(p, ms, label); } catch (e) { return { findings: [{ id: `${label}.error`, title: label, status: 'info', detail: `This check could not run (${e.message}).`, fix: null, weight: 0 }], facts: null }; }
 };
 
+// Whether a finished scan may be sent to the AI summary provider. The summary sends the findings (every weakness
+// found on the organization's assets) to a third-party model API, by default Google's free Gemini tier, whose
+// prompts may be kept and used by the provider. MIL scans of a defense organization's own assets are handled in
+// confidence, so they get no AI summary unless GNOSIS_MIL_AI=1 opts in (e.g. a provider run on premises).
+export const aiAllowed = (edition, external, env = process.env) => Boolean(external) && (edition !== 'military' || env.GNOSIS_MIL_AI === '1');
+
 const skipped = (id, title) => ({ findings: [{ id, title, status: 'info', detail: 'Skipped: this deployment runs without third-party data sources.', fix: null, weight: 0 }], facts: null });
 
 export async function runScan(input, { name, narrative = true, external = process.env.GNOSIS_OFFLINE !== '1', edition = 'business' } = {}) {
@@ -67,7 +73,7 @@ export async function runScan(input, { name, narrative = true, external = proces
     sections,
     priorities: priorities([...selfFindings, ...nar.findings]),
   };
-  const ai = external ? await aiSummary(result) : null;
+  const ai = aiAllowed(edition, external) ? await aiSummary(result) : null;
   if (ai) result.aiSummary = ai;
   return result;
 }
