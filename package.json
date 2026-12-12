@@ -4,7 +4,7 @@
   "private": true,
   "description": "{GNOSIS}™ by Infinitum Corporation: exposure intelligence. Know the enemy. Know yourself.",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=24.7" },
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
