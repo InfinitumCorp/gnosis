@@ -109,11 +109,31 @@ export function rateKey(ip) {
   return `${g.slice(0, 4).map((x) => x.toString(16)).join(':')}::/64`;
 }
 
-// Give back the newest slot (a scan refused as bad input, e.g. a domain with no DNS records, is not a scan).
-export function refund(ip) {
+// Give back a slot (a scan refused as bad input, e.g. a domain with no DNS records, is not a scan). With
+// `at`, the slot counted at that time is removed, so a concurrent request from the same bucket keeps its own;
+// without it, the newest slot goes.
+export function refund(ip, at) {
   const list = hits.get(ip);
-  if (list?.length) list.pop();
+  if (!list?.length) return;
+  const i = at === undefined ? list.length - 1 : list.lastIndexOf(at);
+  if (i >= 0) list.splice(i, 1);
 }
+
+// Join an identical scan that is already running, or start one if the bucket has a slot left. Joining costs
+// no slot: like a cache hit, it starts no new scan and contacts nobody, so N tabs waiting on one scan are not
+// charged N times. Returns null when a new scan is needed but the bucket is over its limit; otherwise
+// { job, chargedAt } where chargedAt is the counted slot's time (null for a joiner) for refund().
+export function claimScan(key, ip, start, limit = scanLimit(), now = Date.now()) {
+  const running = inflight.get(key);
+  if (running) return { job: running, chargedAt: null };
+  if (!allow(ip, limit, now)) return null;
+  const job = Promise.resolve().then(start)
+    .then((s) => { cache.set(key, { at: Date.now(), scan: s }); return s; })
+    .finally(() => inflight.delete(key));
+  inflight.set(key, job);
+  return { job, chargedAt: now };
+}
+export const _inflightForTests = (key) => inflight.has(key);
 
 // A seal vouches for a grade. A scan where no check completed has no overall score (grade '–'):
 // a signed, embeddable badge saying so would look like an endorsement, so none is issued.
@@ -222,21 +242,15 @@ export async function handle(req, res) {
         return send(res, 200, { ...hit.scan, cached: true });
       }
       const ip = rateKey(clientIp(req));
-      if (!allow(ip)) {
+      // Identical scans already running are shared rather than started again (each one queues GDELT calls).
+      const claim = claimScan(key, ip, () => runScan(domain, { name, external: EDITION.externalSources, edition: EDITION.id }));
+      if (!claim) {
         if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.refused', reason: 'rate-limit', domain, sub: who?.sub || null, ip: clientIp(req) });
         return send(res, 429, { error: 'Scan limit reached for this hour. Sign in for continuous monitoring with {GNOSIS} Watch.' }, { 'retry-after': String(retryAfter(ip)) });
       }
-      // Identical scans already running are shared rather than started again (each one queues GDELT calls).
-      let job = inflight.get(key);
-      if (!job) {
-        job = runScan(domain, { name, external: EDITION.externalSources, edition: EDITION.id })
-          .then((s) => { cache.set(key, { at: Date.now(), scan: s }); return s; })
-          .finally(() => inflight.delete(key));
-        inflight.set(key, job);
-      }
       let scan;
-      try { scan = await job; } catch (e) {
-        if (e.status === 400) refund(ip);
+      try { scan = await claim.job; } catch (e) {
+        if (e.status === 400 && claim.chargedAt !== null) refund(ip, claim.chargedAt);
         // MIL audits every scan: one that failed still contacted (or tried to contact) the target.
         if (EDITION.audit) await audit(AUDIT_FILE, { event: 'scan.failed', reason: e.status === 400 ? 'bad-input' : 'error', domain, sub: who?.sub || null, ip: clientIp(req) });
         throw e;
