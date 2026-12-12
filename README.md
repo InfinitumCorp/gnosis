@@ -55,7 +55,9 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   A home page or security.txt answering 403/406/417/418/423/429/451/5xx (bot protection, WAF or JavaScript challenge,
   rate limit, legal block, outage) is reported as unreadable, not scored. So is a bot check served in place of the page, often with status 200: Cloudflare (`cf-mitigated: challenge`), AWS WAF (`x-amzn-waf-action`, or its challenge page served without that header, as www.booking.com does with status 202), Qrator's 401 JavaScript check (`qrator_jsr` cookie, `/__qrator/qauth.js`, seen with qrator.net) Sucuri's JavaScript check (`sucuri_cloudproxy_js`) and Imperva/Incapsula's block or JavaScript-challenge page (seen with ssi.gouv.fr); a plain-HTTP 2xx from such a site is then not graded as a missing HTTPS redirect. Likewise, when the HTTPS home page refuses the scanner with 403 (an access-denied or geo-block wall, seen with hm.com's Akamai "Access Denied"), a 401/403 on plain HTTP is that same wall and is reported as unchecked, not as a missing redirect. A `Server` header holding only an IPv4
   address names a host, not a software version, so it is not flagged; a `Server` header with no version (`cloudflare`, `nginx`) is neither flagged nor listed, while any `X-Powered-By` value is (it only advertises the framework), and the fix names the header actually sent. An untrusted certificate is reported with its reason in plain words (expired,
-  does not cover the hostname, missing intermediate, self-signed).
+  does not cover the hostname, missing intermediate, self-signed). A trusted certificate with under 14 days left is a warn, except a
+  short-lived one (a lifetime under 14 days, such as Let's Encrypt's six-day certificates) still in the first two thirds of its life,
+  when ACME clients renew it; past that point it is late and warned like any other.
 - Mail: an SPF record (or its redirect target) repeating `redirect=` or `exp=` is a permanent error for receivers
   (RFC 7208 6), so it is a fail.
   An `_mta-sts` record without a valid `id=` (1-32 letters or digits) is a warning, as senders ignore it.
