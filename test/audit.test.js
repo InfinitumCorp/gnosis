@@ -79,3 +79,33 @@ test('verify-audit: exit 2 (cannot check, not "tampered") for a missing file or 
   assert.match(locked.stderr, /GNOSIS_MASTER_KEY/);
   assert.equal(cli([file], { GNOSIS_MASTER_KEY: key }).status, 0);
 });
+
+test('verify-audit --expect-head: catches entries cut from the end, which leave a valid chain', async () => {
+  const file = await logFile();
+  const first = await audit(file, { event: 'scan', domain: 'a.mil' });
+  const second = await audit(file, { event: 'scan', domain: 'b.mil' });
+  const third = await audit(file, { event: 'scan', domain: 'c.mil' });
+  const atHead = cli([file, '--expect-head', third.hash]);
+  assert.equal(atHead.status, 0, atHead.stderr);
+  assert.match(atHead.stdout, /found at entry 3 \(0 entries since\)/);
+  const older = cli([`--expect-head=${second.hash.toUpperCase()}`, file]);
+  assert.equal(older.status, 0, older.stderr);
+  assert.match(older.stdout, /found at entry 2 \(1 entries since\)/);
+  // Cut the last entry: the chain itself still verifies, but the remembered head is gone.
+  const lines = await linesOf(file);
+  await writeFile(file, `${lines.slice(0, 2).join('\n')}\n`);
+  assert.equal(cli([file]).status, 0, 'without a head, truncation is invisible');
+  const cut = cli([file, '--expect-head', third.hash]);
+  assert.equal(cut.status, 1);
+  assert.match(cut.stderr, /does not contain the expected head/);
+  assert.equal(cli([file, '--expect-head', first.hash]).status, 0);
+});
+
+test('verify-audit: exit 2 for a malformed --expect-head or unknown option', async () => {
+  const file = await logFile();
+  await audit(file, { event: 'scan', domain: 'a.mil' });
+  assert.equal(cli([file, '--expect-head', 'abc']).status, 2);
+  assert.equal(cli([file, '--expect-head']).status, 2);
+  assert.equal(cli([file, '--bogus']).status, 2);
+  assert.equal(cli([file, file]).status, 2);
+});
