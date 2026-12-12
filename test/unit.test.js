@@ -1361,6 +1361,15 @@ test('skipReason: plain words for a skipped website instead of the raw resolver 
   assert.doesNotMatch(skipReason('unknown', 'a.com', { code: 'EAI_AGAIN', message: 'getaddrinfo EAI_AGAIN a.com' }), /getaddrinfo|EAI_/);
 });
 
+test('cookieJar handles empty and malformed cookie inputs safely', async () => {
+  const { cookieJar } = await import('../src/scan/web.js');
+  const jar = cookieJar();
+  const U = (s) => new URL(s);
+  jar.take(U('https://example.com/'), null);
+  jar.take(U('https://example.com/'), ['', '   ', 'foo', '=bar']);
+  assert.equal(jar.header(U('https://example.com/')), '');
+});
+
 test('cookieJar sends cookies back along a redirect chain as a browser would', async () => {
   const { cookieJar } = await import('../src/scan/web.js');
   const jar = cookieJar();
@@ -1387,13 +1396,4 @@ test('cookieJar sends cookies back along a redirect chain as a browser would', a
   // Bounded: a hostile chain cannot grow it without limit.
   jar.take(U('https://ozon.ru/'), Array.from({ length: 200 }, (_, i) => `c${i}=x`));
   assert.ok(jar.header(U('https://ozon.ru/')).split('; ').length <= 50);
-});
-
-test('cookieJar handles empty and malformed cookie inputs safely', async () => {
-  const { cookieJar } = await import('../src/scan/web.js');
-  const jar = cookieJar();
-  const U = (s) => new URL(s);
-  jar.take(U('https://example.com/'), null);
-  jar.take(U('https://example.com/'), ['', '   ', 'foo', '=bar']);
-  assert.equal(jar.header(U('https://example.com/')), '');
 });
