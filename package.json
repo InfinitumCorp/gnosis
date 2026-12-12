@@ -9,6 +9,7 @@
     "start": "node server.js",
     "test": "node --test",
     "scan": "node scripts/scan.js",
+    "verify-audit": "node scripts/verify-audit.js",
     "smoke": "node scripts/smoke.js"
   },
   "license": "UNLICENSED"

@@ -13,6 +13,12 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   special-use names (`.local`, `.internal`, `.arpa`, `.onion`, `.alt`, ...). The server answers `GET` and `HEAD` only
   (`HEAD` is refused on `/api/scan` and `/api/seal` so it cannot start a scan).
 - `npm run smoke` - starts all three editions locally (ports 8781-8783) and checks what differs between them.
+- `npm run verify-audit -- [file]` - checks the hash chain of the MIL audit log (default: `GNOSIS_AUDIT_FILE`,
+  else `gnosis-audit.jsonl`). Exit 0: intact, printing the entry count and the head hash; 1: broken, naming
+  the first bad line; 2: could not check (no such file, or a sealed log without `GNOSIS_MASTER_KEY`). Entries
+  removed from the end leave a valid chain, so keep the head hash outside the server and check that a later
+  log still contains it. A line cut short by a crash or full disk stays in the file (and is reported); the
+  next entry starts on a new line, chained onto the last whole one.
 - Editions (`GNOSIS_EDITION`): `civilian`, `business` (default), `military` (sign-in, scope lock via
   `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log of every scan attempt: run, cached, failed, or refused as out of scope or over the rate limit; no analytics, no public seals).
   Sign-in is checked at the Cumulus://ID userinfo endpoint: a rejected token is 401, but an issuer that is down

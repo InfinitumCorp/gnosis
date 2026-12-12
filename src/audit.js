@@ -1,5 +1,6 @@
 // Append-only, hash-chained audit log (JSON lines). Each entry commits to the previous entry's hash,
-// so deleting or editing any line breaks the chain. Used by the MIL edition for every scan.
+// so editing a line, or deleting one that others follow, breaks the chain (lines cut from the end show
+// only against a head hash kept elsewhere). Used by the MIL edition for every scan.
 //
 // inf512-v1 at rest: each line's record is sealed with AES-256-GCM under the deployment master key
 // (GNOSIS_MASTER_KEY) before it hits disk; the chain hash is computed over the record itself, not
@@ -44,27 +45,41 @@ const encodeLine = (entry, info) => {
     : JSON.stringify({ at, prev, rec: Buffer.from(rec).toString('base64url'), hash });
 };
 
+// Every line carries its hash in the clear, sealed or not, so chaining never needs the master key: a writer
+// with a missing or rotated key must not restart the chain.
+const lineHash = (line) => {
+  try { const h = JSON.parse(line)?.hash; return typeof h === 'string' && /^[0-9a-f]{64}$/.test(h) ? h : null; } catch { return null; }
+};
+const lastHash = (lines) => {
+  for (let i = lines.length - 1; i >= 0; i--) { const h = lineHash(lines[i]); if (h) return h; }
+  return null;
+};
+
+// Where the next entry goes: the hash it chains onto (that of the last whole entry) and whether the file
+// ends mid-line (a torn write: crash, full disk), in which case the new entry must start on a fresh line.
 async function tail(file) {
   let fh;
-  try { fh = await open(file, 'r'); } catch (e) { if (e.code === 'ENOENT') return GENESIS; throw e; }
+  try { fh = await open(file, 'r'); } catch (e) { if (e.code === 'ENOENT') return { prev: GENESIS, torn: false }; throw e; }
   try {
     const { size } = await fh.stat();
+    if (!size) return { prev: GENESIS, torn: false };
     const len = Math.min(size, TAIL_BYTES);
     const buf = Buffer.alloc(len);
     await fh.read(buf, 0, len, size - len);
-    let lines = buf.toString('utf8').trim().split('\n').filter(Boolean);
+    let lines = buf.toString('utf8').split('\n');
     if (len < size) lines = lines.slice(1); // the first line of a partial read may be cut
-    if (!lines.length) lines = size ? (await readFile(file, 'utf8')).trim().split('\n').slice(-1) : [];
-    if (!lines.length) return GENESIS;
-    return decodeLine(lines.at(-1))?.hash || GENESIS;
+    const prev = lastHash(lines) || (len < size ? lastHash((await readFile(file, 'utf8')).split('\n')) : null);
+    return { prev: prev || GENESIS, torn: buf[len - 1] !== 0x0a };
   } finally { await fh.close(); }
 }
 
 export function audit(file, event) {
   const run = async () => {
-    const body = { at: new Date().toISOString(), ...event, prev: await tail(file) };
+    const { prev, torn } = await tail(file);
+    // Hash exactly what will be on disk: JSON drops undefined fields, which canonical() would not.
+    const body = JSON.parse(JSON.stringify({ at: new Date().toISOString(), ...event, prev }));
     const entry = { ...body, hash: hashOf(body) };
-    await appendFile(file, `${encodeLine(entry)}\n`, { mode: 0o600 });
+    await appendFile(file, `${torn ? '\n' : ''}${encodeLine(entry)}\n`, { mode: 0o600 });
     return entry;
   };
   const p = chain.then(run, run);
