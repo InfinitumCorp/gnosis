@@ -59,6 +59,12 @@ const SECURITY_HEADERS = {
   'x-frame-options': 'DENY',
 };
 
+// Badges are embedded with <img> on third-party pages, where scripts never run. Opened directly, though, an SVG
+// is a document: lock it down so it can load and run nothing even if escaping ever slipped, and let other
+// origins (including cross-origin-isolated pages) embed it.
+export const BADGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; sandbox";
+const BADGE_HEADERS = { 'content-security-policy': BADGE_CSP, 'cross-origin-resource-policy': 'cross-origin' };
+
 // --- small in-memory rate limit and scan cache (single instance; swap for KV/Redis when scaled out) ---
 const cache = new Map(); // key -> { at, scan }
 const CACHE_MS = 10 * 60 * 1000;
@@ -301,7 +307,7 @@ export async function handle(req, res) {
       const seal = decodeSeal(p.slice(7, -4));
       const v = verifySeal(seal);
       const maxAge = badgeMaxAge(seal, v);
-      return send(res, 200, badgeSvg(seal?.payload, v), { 'content-type': 'image/svg+xml', 'cache-control': maxAge ? `public, max-age=${maxAge}` : 'no-cache' });
+      return send(res, 200, badgeSvg(seal?.payload, v), { ...BADGE_HEADERS, 'content-type': 'image/svg+xml', 'cache-control': maxAge ? `public, max-age=${maxAge}` : 'no-cache' });
     }
 
     return serveStatic(res, p);

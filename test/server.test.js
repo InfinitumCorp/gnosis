@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { MAX_SEAL_TOKEN } from '../src/seal.js';
-import { handle, staticPath, MAX_URL_LENGTH, allow, refund, retryAfter, scanLimit, rateKey, publicOrigin, sealable, sealGaps, claimScan, _inflightForTests, _sizesForTests } from '../server.js';
+import { handle, staticPath, MAX_URL_LENGTH, BADGE_CSP, allow, refund, retryAfter, scanLimit, rateKey, publicOrigin, sealable, sealGaps, claimScan, _inflightForTests, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -389,6 +389,29 @@ test('badge cache-control never outlives the seal', async () => {
     const bad = await get('garbage');
     assert.equal(bad.status, 200);
     assert.equal(bad.headers.get('cache-control'), 'public, max-age=3600');
+  } finally { srv.close(); }
+});
+
+test('badge SVGs get a lockdown CSP and stay embeddable cross-origin; pages keep the site CSP', async () => {
+  const srv = http.createServer(handle);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const badge = await fetch(`http://127.0.0.1:${port}/badge/garbage.svg`);
+    assert.equal(badge.status, 200);
+    assert.equal(badge.headers.get('content-type'), 'image/svg+xml');
+    const csp = badge.headers.get('content-security-policy');
+    assert.equal(csp, BADGE_CSP);
+    assert.match(csp, /default-src 'none'/);
+    assert.match(csp, /(^|; )sandbox($|;)/);
+    assert.doesNotMatch(csp, /script-src|'self'/);
+    assert.equal(badge.headers.get('cross-origin-resource-policy'), 'cross-origin');
+    assert.equal(badge.headers.get('x-content-type-options'), 'nosniff');
+    await badge.arrayBuffer();
+    const api = await fetch(`http://127.0.0.1:${port}/api/health`);
+    assert.match(api.headers.get('content-security-policy'), /script-src 'self'/);
+    assert.equal(api.headers.get('cross-origin-resource-policy'), null);
+    await api.arrayBuffer();
   } finally { srv.close(); }
 });
 
