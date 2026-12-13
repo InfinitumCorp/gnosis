@@ -249,7 +249,7 @@ export async function handle(req, res) {
       if (!domain) return send(res, 400, { error: 'Enter a public domain name, like example.com.' });
       let who = null;
       if (EDITION.requireSignIn) {
-        who = await whoIs(req);
+        who = await whoIs(req, { bucket: rateKey(clientIp(req)) });
         if (!who) return send(res, 401, { error: 'Sign in with your Cumulus://ID to run a scan.' });
       }
       if (!inScope(domain, EDITION)) {
@@ -312,7 +312,7 @@ export async function handle(req, res) {
 
     return serveStatic(res, p);
   } catch (e) {
-    return send(res, e.status || 500, { error: e.status ? e.message : 'The scan failed unexpectedly. Try again.' });
+    return send(res, e.status || 500, { error: e.status ? e.message : 'The scan failed unexpectedly. Try again.' }, e.retryAfter ? { 'retry-after': String(e.retryAfter) } : {});
   }
 }
 

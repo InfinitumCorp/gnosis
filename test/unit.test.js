@@ -1446,3 +1446,60 @@ test('aiAllowed: military scans are not sent to the AI summary provider unless G
   assert.equal(aiAllowed('military', true, { GNOSIS_MIL_AI: '1' }), true);
   assert.equal(aiAllowed('military', false, { GNOSIS_MIL_AI: '1' }), false);
 });
+
+test('narrative: syndicated copies of one headline are listed once and still count toward risk density', async () => {
+  const { scanNarrative } = await import('../src/scan/narrative.js');
+  const art = (title, host) => ({ title, url: `https://${host}/story`, domain: host, seendate: '20261201T000000Z' });
+  const articles = [
+    art('Syndico faces fraud probe', 'a.test'),
+    art('Syndico faces fraud probe', 'b.test'),
+    art('SYNDICO FACES FRAUD PROBE !', 'c.test'),
+    art('Syndico opens new office', 'd.test'),
+    art('Syndico hit by lawsuit', 'e.test'),
+    art('', 'f.test'),
+    art('', 'g.test'),
+  ];
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (u) => new Response(JSON.stringify(/mode=artlist/.test(String(u)) ? { articles } : { timeline: [{ data: [] }] }));
+  const gap = process.env.GNOSIS_GDELT_GAP_MS;
+  process.env.GNOSIS_GDELT_GAP_MS = '0';
+  try {
+    const { facts } = await scanNarrative('syndico-test.com', 'Syndico Unique Org');
+    assert.deepEqual(facts.recent.map((a) => a.source), ['a.test', 'd.test', 'e.test', 'f.test', 'g.test']);
+    assert.deepEqual(facts.riskHeadlines.map((h) => h.url), ['https://a.test/story', 'https://e.test/story']);
+    assert.equal(facts.riskShare, Number((4 / 7).toFixed(3))); // every copy is still coverage
+  } finally {
+    globalThis.fetch = orig;
+    if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
+  }
+});
+
+// The domain and the grade share one line of the 300px badge.
+const badgeLine = (domain, verdict = { valid: true }) => {
+  const svg = badgeSvg({ domain, grade: 'A', scannedAt: '2026-12-02T00:00:00Z' }, verdict);
+  const [left, right] = [...svg.matchAll(/<text ([^>]*y="41"[^>]*)>([^<]*)<\/text>/g)].map(([, attrs, text]) => ({
+    text, x: Number(/\bx="(\d+)"/.exec(attrs)[1]), size: Number(/font-size="([\d.]+)"/.exec(attrs)[1]), length: Number(/textLength="(\d+)"/.exec(attrs)?.[1]),
+  }));
+  return { svg, left, right };
+};
+
+test('badge keeps a long domain clear of the grade, down to the widest letters', () => {
+  for (const domain of ['example.com', 'infinitumcorporation.com', `${'w'.repeat(60)}.com`, `${'i'.repeat(60)}.com`]) {
+    for (const verdict of [{ valid: true }, { valid: true, stale: true }]) {
+      const { left, right } = badgeLine(domain, verdict);
+      assert.ok(left.x + left.length <= right.x - right.length - 8, `${domain} runs into ${right.text}`);
+      assert.ok(left.size >= 11 && left.size <= 14);
+    }
+  }
+  assert.equal(badgeLine('example.com').left.text, 'example.com');
+  assert.equal(badgeLine('example.com').left.size, 14);
+  assert.equal(badgeLine('infinitumcorporation.com').left.text, 'infinitumcorporation.com', 'shrunk, not cut');
+});
+
+test('badge cuts a too-long domain at the front, so it never poses as its leading labels', () => {
+  const domain = 'yourbank.com.secure-login.accounts.attacker-site.example';
+  const { svg, left } = badgeLine(domain);
+  assert.ok(left.text.startsWith('…') && left.text.endsWith('attacker-site.example'), left.text);
+  assert.ok(!left.text.includes('yourbank'));
+  assert.ok(svg.includes(`aria-label="{GNOSIS} Readiness Seal: ${domain} GRADE A"`));
+});

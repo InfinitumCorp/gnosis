@@ -25,6 +25,9 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log of every scan attempt: run, cached, failed, or refused as out of scope or over the rate limit; no analytics, no public seals).
   Sign-in is checked at the Cumulus://ID userinfo endpoint: a rejected token is 401, but an issuer that is down
   or unreachable is 503 (not 401, which would send a signed-in person back to sign-in in a loop).
+  After 30 rejected tokens from one client in 10 minutes, further unknown tokens get 429 with `Retry-After`
+  and the issuer is not asked; tokens already accepted keep working while cached (5 minutes). The count is
+  in-memory, per instance, and keyed like the scan rate limit (see `GNOSIS_TRUST_PROXY`).
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
   `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
   signed by another key, or a link that could not be read (truncated or garbled).
@@ -35,6 +38,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   that expiry (`no-cache` once due), so an embedded badge does not keep showing a grade from an expired seal.
   Badges are served with their own lockdown CSP (`default-src 'none'` and `sandbox`, so an SVG opened directly
   can load and run nothing) and `Cross-Origin-Resource-Policy: cross-origin`, so any site can embed them.
+  A long domain is set smaller, then cut at the front (`…attacker.example`), so a badge never shows only a
+  name's leading labels; the SVG's accessible label and `verify.html` carry the whole domain.
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
   IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
@@ -85,7 +90,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
 - DNS TXT data in presentation form (Cloudflare DoH) is unescaped per RFC 1035 5.1: `\DDD` decimal bytes are rebuilt and read as UTF-8, `\X` is `X`.
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
-- Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage" or a silently missing check; a query GDELT refuses is reported as such, not as a timeout; calls share one rate-limited queue, and a call still queued when its scan stops waiting is dropped without being sent, so a busy server never works through a backlog of abandoned lookups; when the first call is still refused with 429 after its retry, the other two are not sent, since GDELT is rate-limiting the scanner's address). AI summary: the configured LLM providers (below).
+- Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage" or a silently missing check; a query GDELT refuses is reported as such, not as a timeout; calls share one rate-limited queue, and a call still queued when its scan stops waiting is dropped without being sent, so a busy server never works through a backlog of abandoned lookups; when the first call is still refused with 429 after its retry, the other two are not sent, since GDELT is rate-limiting the scanner's address); the headline lists show a story reprinted by several outlets once, while the risk-language share still counts every copy). AI summary: the configured LLM providers (below).
 - `GNOSIS_OFFLINE=1` skips CT, GDELT and AI and uses only the system resolver for DNS.
 
 

@@ -91,6 +91,19 @@ export function riskShare(titles) {
   return { share: hits.length / titles.length, hits };
 }
 
+// Wire stories are reprinted by many outlets under the same headline (spacing, case and punctuation vary).
+// The lists shown to people keep the first copy of each; an item without a title is never treated as a copy.
+export function uniqueByTitle(items) {
+  const seen = new Set();
+  return items.filter((a) => {
+    const key = String(a.title || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 const series = (j) => (j?.timeline?.[0]?.data || []).map((d) => ({ date: d.date, value: Number(d.value) || 0 }));
 
 export async function scanNarrative(domain, name) {
@@ -154,8 +167,8 @@ export async function scanNarrative(domain, name) {
     volume,
     tone: toneSeries,
     riskShare: Number(risk.share.toFixed(3)),
-    riskHeadlines: risk.hits.slice(0, 6).map((h) => ({ ...h, url: articles.find((a) => a.title === h.title)?.url })),
-    recent: articles.slice(0, 8).map((a) => ({ title: a.title, url: a.url, source: a.domain, seen: a.seendate })),
+    riskHeadlines: uniqueByTitle(risk.hits).slice(0, 6).map((h) => ({ ...h, url: articles.find((a) => a.title === h.title)?.url })),
+    recent: uniqueByTitle(articles).slice(0, 8).map((a) => ({ title: a.title, url: a.url, source: a.domain, seen: a.seendate })),
   });
 
   // A failed volume call is not "no coverage": say what is known instead.
