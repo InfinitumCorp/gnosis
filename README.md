@@ -38,6 +38,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   that expiry (`no-cache` once due), so an embedded badge does not keep showing a grade from an expired seal.
   Badges are served with their own lockdown CSP (`default-src 'none'` and `sandbox`, so an SVG opened directly
   can load and run nothing) and `Cross-Origin-Resource-Policy: cross-origin`, so any site can embed them.
+  A long domain is set smaller, then cut at the front (`…attacker.example`), so a badge never shows only a
+  name's leading labels; the SVG's accessible label and `verify.html` carry the whole domain.
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
   IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
