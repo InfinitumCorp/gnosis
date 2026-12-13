@@ -41,11 +41,13 @@
     const f = sec.facts;
     box.append(el('h3', { class: 'section-title', text: `${edition?.narrativeLabel || 'Narrative exposure'} · “${f?.query || ''}”` }));
     if (!f || f.mentions30d === undefined) { box.append(el('p', { class: 'meta', text: 'The news index did not answer for this scan.' })); return; }
+    // A number the news index did not give us (null) shows as a dash, never as a blank or a clean zero.
+    const stat = (v, show = String) => (v === null || v === undefined ? '–' : show(v));
     box.append(el('div', { class: 'stats' },
-      el('div', {}, el('b', { text: f.mentions30d }), 'mentions, 30 days'),
-      el('div', {}, el('b', { text: f.avgTone === null ? '–' : f.avgTone.toFixed(1) }), 'average tone'),
-      el('div', {}, el('b', { text: `${f.spikeZ}σ` }), 'last-3-day surge'),
-      el('div', {}, el('b', { text: `${Math.round((f.riskShare || 0) * 100)}%` }), 'risk-language headlines')));
+      el('div', {}, el('b', { text: stat(f.mentions30d) }), 'mentions, 30 days'),
+      el('div', {}, el('b', { text: stat(f.avgTone, (v) => v.toFixed(1)) }), 'average tone'),
+      el('div', {}, el('b', { text: stat(f.spikeZ, (v) => `${v}σ`) }), 'last-3-day surge'),
+      el('div', {}, el('b', { text: stat(f.riskShare, (v) => `${Math.round(v * 100)}%`) }), 'risk-language headlines')));
     if (f.volume?.length) box.append(chart(f.volume, f.tone || []));
     const items = (f.riskHeadlines?.length ? f.riskHeadlines.map((h) => ({ ...h, risk: true })) : (f.recent || []).slice(0, 5));
     if (items.length) {
