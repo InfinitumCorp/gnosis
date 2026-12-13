@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spfSyntaxError, resolveSpfVerdict } from '../src/scan/email.js';
+import { spfSyntaxError, resolveSpfVerdict, spfLookupCount, scanEmail } from '../src/scan/email.js';
 
 const none = async () => [];
 
@@ -29,4 +29,49 @@ test('a syntax error voids the record, including one reached through redirect=',
   const lookup = async () => ['v=spf1 ip4:192.0.2.1 includes:x.example -all'];
   assert.deepEqual(await resolveSpfVerdict('v=spf1 redirect=_spf.example.com', lookup), { verdict: 'syntax', via: '_spf.example.com', term: 'includes:x.example' });
   assert.equal((await resolveSpfVerdict('v=spf1 ip4:192.0.2.1 -all', none)).verdict, 'strict');
+});
+
+test('spfLookupCount collects include: targets whose own record is a permanent error', async () => {
+  const zone = {
+    'ok.test': ['v=spf1 ip4:192.0.2.1 -all'],
+    'typo.test': ['v=spf1 ipv4:192.0.2.1 -all'],
+    'dup.test': ['v=spf1 redirect=ok.test redirect=ok.test'],
+    'outer.test': ['v=spf1 include:typo.test -all'],
+    'hop.test': ['v=spf1 redirect=typo.test'],
+    'late.test': ['v=spf1 -all include:typo.test'],
+  };
+  const look = async (n) => zone[n] ?? [];
+  const run = async (rec) => { const invalid = []; await spfLookupCount(rec, look, { invalid }); return invalid; };
+  const typo = [{ name: 'typo.test', term: 'ipv4:192.0.2.1' }];
+  assert.deepEqual(await run('v=spf1 include:ok.test include:typo.test -all'), typo);
+  // Any qualifier: a permanent error inside an include ends the whole check (RFC 7208 5.2).
+  assert.deepEqual(await run('v=spf1 -include:typo.test -all'), typo);
+  assert.deepEqual(await run('v=spf1 include:outer.test -all'), typo, 'nested include');
+  assert.deepEqual(await run('v=spf1 include:hop.test -all'), typo, 'redirect inside an included record');
+  assert.deepEqual(await run('v=spf1 redirect=outer.test'), typo, 'include inside a redirect target');
+  assert.deepEqual(await run('v=spf1 include:dup.test -all'), [{ name: 'dup.test', dup: 'redirect' }]);
+  assert.deepEqual(await run('v=spf1 -all include:typo.test'), [], 'after the all is never evaluated');
+  assert.deepEqual(await run('v=spf1 include:late.test -all'), [], 'after the all inside an include');
+  assert.deepEqual(await run('v=spf1 redirect=typo.test'), [], 'a top-level redirect is judged by resolveSpfVerdict');
+});
+
+test('scanEmail: a syntax error in an included record fails SPF (mocked DoH)', async () => {
+  const txt = { 'syn.test': ['v=spf1 include:_spf.vendor.test -all'], '_spf.vendor.test': ['v=spf1 ipv4:192.0.2.1 +all'] };
+  const realFetch = globalThis.fetch, offline = process.env.GNOSIS_OFFLINE;
+  process.env.GNOSIS_OFFLINE = '0';
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    const name = u.searchParams.get('name').replace(/\.$/, ''), type = u.searchParams.get('type');
+    const Answer = type === 'TXT' ? (txt[name] || []).map((r) => ({ type: 16, data: `"${r}"` })) : [];
+    return new Response(JSON.stringify({ Status: 0, Answer }), { status: 200 });
+  };
+  try {
+    const f = (await scanEmail('syn.test')).findings.find((x) => x.id === 'mail.spf');
+    assert.equal(f.status, 'fail');
+    // The broken record is a permanent error, so its +all never takes effect.
+    assert.match(f.detail, /includes _spf\.vendor\.test, whose record has a syntax error \("ipv4:192\.0\.2\.1"\)/);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (offline === undefined) delete process.env.GNOSIS_OFFLINE; else process.env.GNOSIS_OFFLINE = offline;
+  }
 });

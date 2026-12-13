@@ -151,9 +151,11 @@ export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
 // `broken`, when given, collects include: targets without exactly one SPF record (RFC 7208 5.2: permanent error).
 // `open`, when given, collects { name, term } for pass-qualified include: targets (reached through
 // pass-qualified includes before the all, or a redirect inside one) whose record passes every sender (+all or a wide range).
-export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 25, broken = null, open = null } = {}) {
+// `invalid`, when given, collects { name, term } (syntax error) or { name, dup } (repeated modifier) for targets
+// reached through any include before the all whose own record is a permanent error.
+export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 25, broken = null, open = null, invalid = null } = {}) {
   let count = 0, queries = 0;
-  const walk = async (rec, passing = true, nested = false) => {
+  const walk = async (rec, passing = true, nested = false, reached = true) => {
     const terms = rec.trim().split(/\s+/).slice(1);
     const hasAll = terms.some((t) => /^[+\-~?]?all$/i.test(t));
     const targets = [];
@@ -162,11 +164,11 @@ export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 
       const inc = t.match(/^[+\-~?]?include:(.+)$/i);
       const red = t.match(/^redirect=(.+)$/i);
       if (/^[+\-~?]?all$/i.test(t)) beforeAll = false;
-      if (inc) { count++; targets.push({ raw: inc[1], include: true, pass: passing && beforeAll && /^\+?include:/i.test(t) }); }
-      else if (red && !hasAll) { count++; targets.push({ raw: red[1], include: false, pass: passing }); }
+      if (inc) { count++; targets.push({ raw: inc[1], include: true, pass: passing && beforeAll && /^\+?include:/i.test(t), reach: reached && beforeAll }); }
+      else if (red && !hasAll) { count++; targets.push({ raw: red[1], include: false, pass: passing, reach: reached }); }
       else if (/^[+\-~?]?(a|mx|ptr)([:/]|$)/i.test(t) || /^[+\-~?]?exists:/i.test(t)) count++;
     }
-    for (const { raw, include, pass } of targets) {
+    for (const { raw, include, pass, reach } of targets) {
       if (count > limit) return;
       const name = raw.trim().toLowerCase().replace(/\.$/, '');
       if (name.includes('%') || !/^[a-z0-9_.-]+$/.test(name)) continue; // macros cannot be expanded here
@@ -175,12 +177,15 @@ export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 
       if (!recs) throw new Error('lookup failed');
       const next = recs.filter(isSpfRecord);
       if (next.length === 1) {
+        const dup = spfDuplicateModifier(next[0]);
+        const bad = dup ? null : spfSyntaxError(next[0]);
+        if (invalid && reach && (include || nested) && (dup || bad)) invalid.push(dup ? { name, dup } : { name, term: bad });
         // A redirect inside an included record hands that record's result to the include, so it counts too.
         if (open && pass && (include || nested)) {
           const term = spfWideRange(next[0]) || (spfVerdict(next[0]) === 'open' ? next[0].trim().split(/\s+/).find((x) => /^\+?all$/i.test(x)) : null);
           if (term) open.push({ name, term });
         }
-        await walk(next[0], pass, nested || include);
+        await walk(next[0], pass, nested || include, reach);
       }
       else if (broken && include) broken.push(name); // a broken redirect target is judged by resolveSpfVerdict
     }
@@ -326,16 +331,18 @@ export async function scanEmail(domain) {
     out.push(finding('mail.spf', 'Sender policy (SPF)', 'fail', 'More than one SPF record: receivers treat this as a permanent error and SPF stops protecting you.', 'Merge them into a single v=spf1 record.', 2));
   } else {
     // The lookup count is best effort: time-boxed, and an unknown count never changes the verdict.
-    const broken = [], open = [];
+    const broken = [], open = [], invalid = [];
     const [r, lookups] = await Promise.all([
       resolveSpfVerdict(spf, txt),
-      spf ? withTimeout(spfLookupCount(spf, txt, { broken, open }), 8000, 'SPF lookups').catch(() => null) : null,
+      spf ? withTimeout(spfLookupCount(spf, txt, { broken, open, invalid }), 8000, 'SPF lookups').catch(() => null) : null,
     ]);
     let v = r ? r.verdict : 'unknown';
     if (lookups > 10 && v !== 'missing' && v !== 'unknown') v = 'toomany';
     // Forged mail matches no mechanism, so evaluation always reaches a broken include and ends in a
     // permanent error before -all/~all applies. Only trusted when the whole walk completed.
     else if (lookups !== null && broken.length && ['strict', 'soft', 'neutral'].includes(v)) v = 'badinclude';
+    // Likewise an included record with a syntax error or repeated modifier is a permanent error.
+    else if (invalid.length && ['strict', 'soft', 'neutral'].includes(v)) v = 'invalidinclude';
     // An included record that passes every sender makes the include match any server, so the final
     // -all/~all is never reached. A found one is certain even if the rest of the walk did not finish.
     else if (open.length && ['strict', 'soft', 'neutral'].includes(v)) v = 'openinclude';
@@ -349,6 +356,7 @@ export async function scanEmail(domain) {
         ? ['warn', `No SPF record. DMARC ${dmarcTag}=reject${from} still stops forged mail at receivers that check it, but some filters rely on SPF alone.`, 'Publish v=spf1 with your real senders and -all (just v=spf1 -all if this domain sends no mail).', 2]
         : ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing); just v=spf1 -all if this domain sends no mail.', 2],
       badinclude: ['fail', `SPF includes ${broken[0]}, which does not publish exactly one SPF record, so receivers stop with a permanent error before the final all rule, and forged mail is not rejected by SPF.`, `Remove or correct include:${broken[0]}.`, 2],
+      invalidinclude: ['fail', `SPF includes ${invalid[0]?.name}, whose record ${invalid[0]?.dup ? `contains ${invalid[0].dup}= more than once` : `has a syntax error ("${invalid[0]?.term?.slice(0, 60)}")`}, so receivers treat your SPF as a permanent error and it protects nothing.`, `Remove include:${invalid[0]?.name} or have its owner correct that record.`, 2],
       openinclude: ['fail', `SPF includes ${open[0]?.name}, whose record contains ${open[0]?.term}, so every server on the internet passes your SPF through that include.`, `Remove include:${open[0]?.name} or have its owner replace ${open[0]?.term} with their real sending addresses.`, 2],
       toomany: ['fail', `SPF needs more than 10 DNS lookups through its includes, so receivers treat it as a permanent error and it protects nothing.`, 'Remove unused include: entries or flatten the record to 10 lookups or fewer.', 2],
       open: ['fail', `SPF ends in +all${via}, which authorizes every server on the internet.`, 'Replace +all with -all.', 2],
