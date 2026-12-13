@@ -11,14 +11,16 @@ export function terminalText(s, { multiline = false } = {}) {
 
 export function cliReport(r) {
   const t = (s) => terminalText(s);
-  const lines = [`\n{GNOSIS} ${t(r.domain)}  overall ${r.overall.grade} (${r.overall.score})  self ${r.pillars.self.grade}  enemy ${r.pillars.enemy.grade}  ${r.durationMs}ms\n`];
+  const lines = [`\n{GNOSIS} ${t(r.domain)}  overall ${r.overall.grade} (${r.overall.score ?? 'not scored'})  self ${r.pillars.self.grade}  enemy ${r.pillars.enemy.grade}  ${r.durationMs}ms\n`];
   // The scan waits for the AI summary (up to GNOSIS_AI_SUMMARY_MS), so show it when one was written.
   if (r.aiSummary?.text) lines.push(`Summary (${t(r.aiSummary.provider || 'AI')}${r.aiSummary.model ? ` ${t(r.aiSummary.model)}` : ''}):\n${terminalText(r.aiSummary.text, { multiline: true }).replace(/^/gm, '  ')}\n`);
   for (const s of Object.values(r.sections)) {
     lines.push(`${t(s.title)}  [${s.grade}]`);
     for (const f of s.findings) lines.push(`  ${t(f.status).padEnd(5)} ${t(f.title)}: ${t(f.detail)}`);
   }
-  lines.push('\nFix first:');
+  // Nothing to fix is only good news for a scan that was scored; when no check completed, say nothing.
+  if (r.priorities.length || r.overall.score !== null) lines.push('\nFix first:');
   for (const p of r.priorities) lines.push(`  - ${t(p.title)}: ${t(p.fix)}`);
+  if (!r.priorities.length && r.overall.score !== null) lines.push('  Nothing urgent.');
   return lines.join('\n');
 }

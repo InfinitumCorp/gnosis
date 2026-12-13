@@ -1436,6 +1436,21 @@ test('cliReport prints the AI summary and shows terminal control characters as v
   assert.equal(terminalText(null), '');
 });
 
+test('cliReport says a scan was not scored instead of printing null, and never leaves "Fix first" empty', async () => {
+  const { cliReport } = await import('../src/cli-report.js');
+  const r = {
+    domain: 'example.com', durationMs: 10,
+    overall: { grade: '–', score: null }, pillars: { self: { grade: '–' }, enemy: { grade: '–' } },
+    sections: {}, priorities: [],
+  };
+  const unscored = cliReport(r);
+  assert.match(unscored, /overall – \(not scored\) {2}self – {2}enemy – /);
+  assert.doesNotMatch(unscored, /null|Fix first|Nothing urgent/);
+  // A scored scan with nothing to fix says so, as the web report does; a score of 0 is still a score.
+  assert.match(cliReport({ ...r, overall: { grade: 'A', score: 100 } }), /overall A \(100\)[\s\S]*Fix first:\n {2}Nothing urgent\./);
+  assert.match(cliReport({ ...r, overall: { grade: 'F', score: 0 } }), /overall F \(0\)/);
+});
+
 test('aiAllowed: military scans are not sent to the AI summary provider unless GNOSIS_MIL_AI=1', async () => {
   const { aiAllowed } = await import('../src/scan/index.js');
   assert.equal(aiAllowed('business', true, {}), true);
