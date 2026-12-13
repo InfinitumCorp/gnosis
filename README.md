@@ -80,6 +80,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   when ACME clients renew it; past that point it is late and warned like any other.
 - Mail: an SPF record (or its redirect target) repeating `redirect=` or `exp=` is a permanent error for receivers
   (RFC 7208 6), so it is a fail.
+  So is a syntax error anywhere in the record or its redirect target, such as `ipv4:` or `includes:` (RFC 7208 4.6).
   An `_mta-sts` record without a valid `id=` (1-32 letters or digits) is a warning, as senders ignore it.
   When a valid `_mta-sts` is published and the domain has MX hosts, the policy at
   `https://mta-sts.<domain>/.well-known/mta-sts.txt` is fetched the way a sending server does (valid

@@ -1,4 +1,5 @@
 // Email impersonation defense: can someone send mail that looks like it came from this domain?
+import net from 'node:net';
 import { tryDns } from './resolve.js';
 import { assertPublicHost, finding, withTimeout } from './util.js';
 import { request, readCapped, tlsReason } from './web.js';
@@ -88,12 +89,39 @@ export function spfDuplicateModifier(spf) {
   return null;
 }
 
+// RFC 7208 4.6: a syntax error anywhere in a record (a mistyped mechanism such as ipv4: or includes:, a bad
+// address or prefix length) is a permanent error, even when it follows the all. Returns the first bad term or
+// null. Domain names and macros are not validated, so an unusual but working record is never condemned.
+export function spfSyntaxError(spf) {
+  const prefix = (v, max) => v === undefined || Number(v) <= max;
+  const address = (value, isIp, max) => {
+    const [ip, len, ...rest] = value.split('/');
+    return !rest.length && isIp(ip) && (len === undefined || (/^\d{1,3}$/.test(len) && Number(len) <= max));
+  };
+  const valid = (term) => {
+    if (/^[a-z][a-z0-9_.-]*=/i.test(term)) return true; // modifier: redirect=, exp=, or one receivers ignore
+    const t = term.replace(/^[+\-~?]/, '');
+    if (/^all$/i.test(t)) return true;
+    if (/[;,]$/.test(t)) return false; // no domain or address ends this way (a pasted separator)
+    if (/^(include|exists):./i.test(t)) return true;
+    if (/^ptr(:.+)?$/i.test(t)) return true;
+    const ip = t.match(/^ip([46]):(.+)$/i);
+    if (ip) return ip[1] === '4' ? address(ip[2], net.isIPv4, 32) : address(ip[2], net.isIPv6, 128);
+    if (/^(a|mx):[^/]*%/i.test(t)) return true; // macro delimiters may include '/'
+    const host = t.match(/^(?:a|mx)(?::[^/]+)?(?:\/(\d{1,3}))?(?:\/\/(\d{1,3}))?$/i);
+    return Boolean(host) && prefix(host[1], 32) && prefix(host[2], 128);
+  };
+  return String(spf || '').trim().split(/\s+/).slice(1).find((t) => !valid(t)) ?? null;
+}
+
 // Follow up to `hops` SPF redirects. Returns { verdict, via } where via is the last redirect target,
 // or null when a redirect target could not be looked up.
 export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
   let rec = spf, via = null;
   const dup = spfDuplicateModifier(spf);
   if (dup) return { verdict: 'dupmod', via, mod: dup };
+  const bad = spfSyntaxError(spf);
+  if (bad) return { verdict: 'syntax', via, term: bad };
   // Mechanisms before a redirect are evaluated first, so a wide range there authorizes everyone too.
   const wide = spfWideRange(spf);
   if (wide) return { verdict: 'wide', via, wide };
@@ -109,6 +137,8 @@ export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
     rec = next[0];
     const d = spfDuplicateModifier(rec);
     if (d) return { verdict: 'dupmod', via, mod: d };
+    const term = spfSyntaxError(rec);
+    if (term) return { verdict: 'syntax', via, term };
   }
   const w = spfWideRange(rec);
   return w ? { verdict: 'wide', via, wide: w } : { verdict: spfVerdict(rec), via };
@@ -313,6 +343,7 @@ export async function scanEmail(domain) {
     const map = {
       unknown: ['info', 'SPF redirects to another domain whose record could not be looked up right now.', null, 0],
       dupmod: ['fail', `The SPF record${via ? ` at ${r?.via}` : ''} contains ${r?.mod}= more than once, so receivers treat SPF as a permanent error and it protects nothing.`, `Keep a single ${r?.mod}= in the record.`, 2],
+      syntax: ['fail', `The SPF record${via ? ` at ${r?.via}` : ''} has a syntax error ("${r?.term?.slice(0, 60)}"), so receivers treat SPF as a permanent error and it protects nothing.`, 'Correct or remove that term (for example ip4:, not ipv4:).', 2],
       broken: ['fail', `SPF redirects to ${r?.via}, which does not publish exactly one SPF record, so receivers treat SPF as a permanent error.`, 'Point redirect= at a domain with a single valid v=spf1 record.', 2],
       missing: dmarcRejectsAll
         ? ['warn', `No SPF record. DMARC ${dmarcTag}=reject${from} still stops forged mail at receivers that check it, but some filters rely on SPF alone.`, 'Publish v=spf1 with your real senders and -all (just v=spf1 -all if this domain sends no mail).', 2]
