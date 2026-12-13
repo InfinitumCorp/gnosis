@@ -25,6 +25,9 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   `GNOSIS_ALLOWED_DOMAINS`, hash-chained audit log of every scan attempt: run, cached, failed, or refused as out of scope or over the rate limit; no analytics, no public seals).
   Sign-in is checked at the Cumulus://ID userinfo endpoint: a rejected token is 401, but an issuer that is down
   or unreachable is 503 (not 401, which would send a signed-in person back to sign-in in a loop).
+  After 30 rejected tokens from one client in 10 minutes, further unknown tokens get 429 with `Retry-After`
+  and the issuer is not asked; tokens already accepted keep working while cached (5 minutes). The count is
+  in-memory, per instance, and keyed like the scan rate limit (see `GNOSIS_TRUST_PROXY`).
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
   `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
   signed by another key, or a link that could not be read (truncated or garbled).

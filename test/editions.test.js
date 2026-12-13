@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { currentEdition, inScope, allowedDomains, publicConfig, EDITIONS } from '../src/edition.js';
 import { audit, verifyAudit, _resetAuditForTests } from '../src/audit.js';
-import { whoIs, userinfoUrl, clearAuthCache } from '../src/auth.js';
+import { whoIs, userinfoUrl, clearAuthCache, MAX_REJECTED_SIGNINS, REJECT_WINDOW_MS } from '../src/auth.js';
 import { parseAnswer } from '../src/scan/resolve.js';
 import { cleanEnv } from '../src/env.js';
 
@@ -152,6 +152,35 @@ test('a rejected token is remembered briefly; throttling and unreadable answers 
   clearAuthCache();
 });
 
+test('repeated rejected tokens from one client stop reaching the issuer (429); other clients are unaffected', async () => {
+  clearAuthCache();
+  const req = (t) => ({ headers: { authorization: 'Bearer ' + t } });
+  const junk = (i) => req(`junk-${String(i).padStart(30, '0')}`);
+  let calls = 0;
+  const ok = async () => { calls++; return { ok: true, status: 200, json: async () => ({ sub: 'u2' }) }; };
+  const rejected = async () => { calls++; return { ok: false, status: 401, json: async () => ({}) }; };
+  const down = async () => { calls++; return { ok: false, status: 502, json: async () => ({}) }; };
+  const t0 = 1_000_000;
+  const good = req('g'.repeat(40));
+  assert.equal((await whoIs(good, { fetchImpl: ok, bucket: 'a', now: t0 })).sub, 'u2');
+  // Accepted tokens and issuer outages do not count against the client.
+  for (let i = 0; i < MAX_REJECTED_SIGNINS; i++) {
+    await whoIs(req(`fine-${String(i).padStart(30, '0')}`), { fetchImpl: ok, bucket: 'a', now: t0 });
+    await assert.rejects(whoIs(req(`down-${String(i).padStart(30, '0')}`), { fetchImpl: down, bucket: 'a', now: t0 }), (e) => e.status === 503);
+  }
+  // A parallel burst is held to the limit too.
+  calls = 0;
+  const burst = await Promise.allSettled(Array.from({ length: MAX_REJECTED_SIGNINS + 5 }, (_, i) => whoIs(junk(i), { fetchImpl: rejected, bucket: 'a', now: t0 })));
+  assert.equal(calls, MAX_REJECTED_SIGNINS);
+  assert.equal(burst.filter((r) => r.status === 'rejected' && r.reason.status === 429).length, 5);
+  await assert.rejects(whoIs(junk(100), { fetchImpl: rejected, bucket: 'a', now: t0 + 1000 }), (e) => e.status === 429 && e.retryAfter === REJECT_WINDOW_MS / 1000 - 1);
+  assert.equal(calls, MAX_REJECTED_SIGNINS, 'the issuer is not asked once the limit is reached');
+  assert.equal((await whoIs(good, { fetchImpl: ok, bucket: 'a', now: t0 })).sub, 'u2', 'a cached sign-in still passes');
+  assert.equal(await whoIs(junk(101), { fetchImpl: rejected, bucket: 'b', now: t0 }), null, 'another client is not limited');
+  assert.equal(await whoIs(junk(102), { fetchImpl: rejected, bucket: 'a', now: t0 + REJECT_WINDOW_MS }), null, 'the window expires');
+  clearAuthCache();
+});
+
 test('DNS-over-HTTPS answers parse for every record type', () => {
   assert.equal(parseAnswer('TXT', '"v=spf1 include:a" " -all"'), 'v=spf1 include:a -all');
   assert.equal(parseAnswer('TXT', 'note="quoted" text'), 'note="quoted" text'); // Google DoH: bare text
@@ -207,5 +236,32 @@ test('MIL server audits a scan refused by the rate limit (every scan attempt lea
     assert.equal(entries[0].domain, 'allowed-unit.org');
     assert.equal(entries[0].sub, 'u-audit');
     assert.equal((await verifyAudit(file)).ok, true);
+  } finally { srv.kill(); idp.close(); }
+});
+
+test('MIL server answers 429 with Retry-After after repeated rejected sign-ins', async () => {
+  const http = await import('node:http');
+  const { spawn } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  let calls = 0;
+  const idp = http.createServer((req, res) => { calls++; res.writeHead(401); res.end(); });
+  await new Promise((r) => idp.listen(0, '127.0.0.1', r));
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const env = { ...process.env, PORT: String(port), GNOSIS_EDITION: 'military', GNOSIS_ALLOWED_DOMAINS: 'allowed-unit.org', GNOSIS_OFFLINE: '1',
+    GNOSIS_CID_USERINFO: `http://127.0.0.1:${idp.address().port}/userinfo`, GNOSIS_TRUST_PROXY: 'none' };
+  const srv = spawn(process.execPath, [fileURLToPath(new URL('../server.js', import.meta.url))], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    await new Promise((resolve, reject) => {
+      srv.stdout.on('data', (d) => { if (/listening/.test(d)) resolve(); });
+      srv.on('exit', (c) => reject(new Error(`server exited ${c}`)));
+      setTimeout(() => reject(new Error('server did not start')), 15000);
+    });
+    const scan = (i) => fetch(`http://127.0.0.1:${port}/api/scan?domain=allowed-unit.org`, { headers: { authorization: `Bearer ${String(i).padStart(40, 'x')}` } });
+    for (let i = 0; i < MAX_REJECTED_SIGNINS; i++) assert.equal((await scan(i)).status, 401);
+    const r = await scan(MAX_REJECTED_SIGNINS);
+    assert.equal(r.status, 429);
+    assert.ok(Number(r.headers.get('retry-after')) > 0);
+    assert.match((await r.json()).error, /failed sign-in/);
+    assert.equal(calls, MAX_REJECTED_SIGNINS);
   } finally { srv.kill(); idp.close(); }
 });
