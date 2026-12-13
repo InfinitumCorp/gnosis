@@ -1,15 +1,15 @@
 // CLI: node scripts/scan.js example.com ["Organization name"]
 import '../src/env.js'; // first, as in server.js: strips a BOM or stray whitespace from GNOSIS_* settings (e.g. GNOSIS_OFFLINE)
 import { runScan } from '../src/scan/index.js';
-import { normalizeDomain } from '../src/scan/util.js';
+import { normalizeDomain, cleanName } from '../src/scan/util.js';
 import { currentEdition, inScope } from '../src/edition.js';
 import { cliReport } from '../src/cli-report.js';
 
 const [domain, rawName] = process.argv.slice(2);
 if (!domain) { console.error('usage: npm run scan -- <domain> ["Organization name"]'); process.exit(2); }
-// Same rules as the server: the edition's source setting and label, the MIL scope lock, and the name trimmed to 80 characters.
+// Same rules as the server: the edition's source setting and label, the MIL scope lock, and the name cleaned the same way.
 const EDITION = currentEdition();
-const name = String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, 80).trim() || undefined;
+const name = cleanName(rawName) || undefined;
 const norm = normalizeDomain(domain);
 if (norm && !inScope(norm, EDITION)) { console.error(`${norm} is not on GNOSIS_ALLOWED_DOMAINS; the ${EDITION.name} edition scans only authorized domains.`); process.exit(2); }
 let r;
