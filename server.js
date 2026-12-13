@@ -208,7 +208,12 @@ export function clientIp(req, mode = process.env.GNOSIS_TRUST_PROXY) {
 // the seal lookup see the same key however the name was typed.
 const nameParam = (url) => String(url.searchParams.get('name') || '').replace(/\s+/g, ' ').trim().slice(0, 80).trim();
 
+// Longest request target served. The largest legitimate one is a badge or verify link carrying a seal token
+// (MAX_SEAL_TOKEN, 8192 chars; real tokens are about 550), so anything longer is refused before parsing.
+export const MAX_URL_LENGTH = 10240;
+
 export async function handle(req, res) {
+  if (typeof req.url !== 'string' || req.url.length > MAX_URL_LENGTH) return send(res, 414, { error: 'Request URL too long' });
   let url;
   // An absolute-form target like "http://[bad" makes URL() throw; unhandled, that would crash the process.
   try { url = new URL(req.url, 'http://local'); } catch { return send(res, 400, { error: 'Bad request' }); }

@@ -36,6 +36,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
   IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
+  Request URLs longer than 10240 characters get `414` before parsing (the longest seal link is about 8200).
   Over the limit (`GNOSIS_SCANS_PER_HOUR`, default 12), `/api/scan` answers 429 with `Retry-After` set to the
   seconds until the oldest counted scan leaves the hour window.
 

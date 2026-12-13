@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, refund, retryAfter, scanLimit, rateKey, publicOrigin, sealable, sealGaps, claimScan, _inflightForTests, _sizesForTests } from '../server.js';
+import { MAX_SEAL_TOKEN } from '../src/seal.js';
+import { handle, MAX_URL_LENGTH, allow, refund, retryAfter, scanLimit, rateKey, publicOrigin, sealable, sealGaps, claimScan, _inflightForTests, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -20,6 +21,24 @@ test('a malformed absolute-form request URL gets 400 instead of crashing the ser
   try {
     const out = await rawRequest(srv.address().port, 'GET http://[bad HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
     assert.match(out.split('\r\n')[0], /^HTTP\/1\.1 400/);
+  } finally { srv.close(); }
+});
+
+test('an over-long request URL gets 414 before parsing; the longest seal link still fits', async () => {
+  assert.ok(MAX_URL_LENGTH >= '/badge/'.length + MAX_SEAL_TOKEN + '.svg'.length);
+  assert.ok(MAX_URL_LENGTH >= '/api/verify?seal='.length + MAX_SEAL_TOKEN);
+  const srv = http.createServer(handle);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const long = await fetch(`http://127.0.0.1:${port}/api/health?x=${'a'.repeat(MAX_URL_LENGTH)}`);
+    assert.equal(long.status, 414);
+    assert.equal((await long.json()).error, 'Request URL too long');
+    assert.equal(long.headers.get('cache-control'), 'no-store');
+    const atLimit = `/api/health?x=${'a'.repeat(MAX_URL_LENGTH - '/api/health?x='.length)}`;
+    assert.equal(atLimit.length, MAX_URL_LENGTH);
+    const ok = await fetch(`http://127.0.0.1:${port}${atLimit}`);
+    assert.equal(ok.status, 200);
   } finally { srv.close(); }
 });
 
