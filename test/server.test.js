@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { handle, allow, refund, retryAfter, scanLimit, rateKey, publicOrigin, sealable, sealGaps, claimScan, _inflightForTests, _sizesForTests } from '../server.js';
+import { MAX_SEAL_TOKEN } from '../src/seal.js';
+import { handle, staticPath, MAX_URL_LENGTH, allow, refund, retryAfter, scanLimit, rateKey, publicOrigin, sealable, sealGaps, claimScan, _inflightForTests, _sizesForTests } from '../server.js';
 
 function rawRequest(port, text) {
   return new Promise((resolve, reject) => {
@@ -20,6 +21,49 @@ test('a malformed absolute-form request URL gets 400 instead of crashing the ser
   try {
     const out = await rawRequest(srv.address().port, 'GET http://[bad HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
     assert.match(out.split('\r\n')[0], /^HTTP\/1\.1 400/);
+  } finally { srv.close(); }
+});
+
+test('an over-long request URL gets 414 before parsing; the longest seal link still fits', async () => {
+  assert.ok(MAX_URL_LENGTH >= '/badge/'.length + MAX_SEAL_TOKEN + '.svg'.length);
+  assert.ok(MAX_URL_LENGTH >= '/api/verify?seal='.length + MAX_SEAL_TOKEN);
+  const srv = http.createServer(handle);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const long = await fetch(`http://127.0.0.1:${port}/api/health?x=${'a'.repeat(MAX_URL_LENGTH)}`);
+    assert.equal(long.status, 414);
+    assert.equal((await long.json()).error, 'Request URL too long');
+    assert.equal(long.headers.get('cache-control'), 'no-store');
+    const atLimit = `/api/health?x=${'a'.repeat(MAX_URL_LENGTH - '/api/health?x='.length)}`;
+    assert.equal(atLimit.length, MAX_URL_LENGTH);
+    const ok = await fetch(`http://127.0.0.1:${port}${atLimit}`);
+    assert.equal(ok.status, 200);
+  } finally { srv.close(); }
+});
+
+test('static files: only shipped file types are served; hidden names and traversal are refused', async () => {
+  assert.equal(staticPath('/'), 'index.html');
+  assert.equal(staticPath('/app.js'), 'app.js');
+  assert.equal(staticPath('/verify.html'), 'verify.html');
+  assert.equal(staticPath('/infinitum-logo.png'), 'infinitum-logo.png');
+  for (const bad of ['/.env', '/.git/config', '/sub/.DS_Store', '/app.js.map', '/app.js.bak', '/backup.tar.gz', '/README', '/a\\b.js', '/x.js\0', '//']) {
+    assert.equal(staticPath(bad), null, bad);
+  }
+  // A leading .. is collapsed at the root, so it can only ever name a file inside public/.
+  assert.equal(staticPath('/../server.js'), 'server.js');
+  const srv = http.createServer(handle);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const app = await fetch(`http://127.0.0.1:${port}/app.js`);
+    assert.equal(app.status, 200);
+    assert.match(app.headers.get('content-type'), /^text\/javascript/);
+    for (const path of ['/.env', '/app.js.map', '/server.js.bak']) {
+      const r = await fetch(`http://127.0.0.1:${port}${path}`);
+      assert.equal(r.status, 404, path);
+      await r.text();
+    }
   } finally { srv.close(); }
 });
 
