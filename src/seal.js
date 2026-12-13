@@ -82,4 +82,13 @@ export function verifySeal(seal) {
 }
 
 export const encodeSeal = (seal) => Buffer.from(JSON.stringify(seal)).toString('base64url');
-export const decodeSeal = (s) => { try { return JSON.parse(Buffer.from(String(s), 'base64url').toString('utf8')); } catch { return null; } };
+// Real tokens are well under 1 KB. /badge/<token>.svg and /api/verify are public and unauthenticated, so an
+// oversized or non-base64url token is refused before any decoding or JSON parsing work is done.
+export const MAX_SEAL_TOKEN = 8192;
+export const decodeSeal = (s) => {
+  if (typeof s !== 'string' || !s.length || s.length > MAX_SEAL_TOKEN || !/^[A-Za-z0-9_-]+$/.test(s)) return null;
+  try {
+    const v = JSON.parse(Buffer.from(s, 'base64url').toString('utf8'));
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch { return null; }
+};

@@ -5,7 +5,7 @@ import { spfVerdict, spfWideRange, spfDuplicateModifier, isSpfRecord, spfRedirec
 import { summarizeCt } from '../src/scan/ct.js';
 import { spike, riskShare, orgNameFromDomain } from '../src/scan/narrative.js';
 import { pillarScore, grade, overall, priorities } from '../src/scan/score.js';
-import { issueSeal, verifySeal, encodeSeal, decodeSeal, canonical, badgeMaxAge, STALE_DAYS } from '../src/seal.js';
+import { issueSeal, verifySeal, encodeSeal, decodeSeal, canonical, badgeMaxAge, STALE_DAYS, MAX_SEAL_TOKEN } from '../src/seal.js';
 import { badgeSvg } from '../src/badge.js';
 import { allow } from '../server.js';
 
@@ -128,6 +128,24 @@ test('scoring and grades', () => {
   assert.equal(overall({ self: { score: 80 }, enemy: { score: 40 } }).score, 68);
   const p = priorities([{ id: 'a', title: 'A', status: 'warn', fix: 'x', weight: 3 }, { id: 'b', title: 'B', status: 'fail', fix: 'y', weight: 2 }, { id: 'c', title: 'C', status: 'pass', fix: null, weight: 9 }]);
   assert.deepEqual(p.map((x) => x.id), ['b', 'a']);
+});
+
+test('decodeSeal refuses oversized, non-base64url and non-object tokens before parsing', () => {
+  const token = encodeSeal(issueSeal(fakeScan));
+  assert.ok(token.length < MAX_SEAL_TOKEN);
+  assert.equal(decodeSeal(token).payload.domain, 'acme.com');
+  const big = encodeSeal({ payload: { domain: 'x'.repeat(MAX_SEAL_TOKEN) } });
+  assert.equal(decodeSeal(big), null);
+  assert.equal(decodeSeal(token + '='), null);
+  assert.equal(decodeSeal(token.slice(0, 10) + '.' + token.slice(10)), null);
+  assert.equal(decodeSeal(''), null);
+  assert.equal(decodeSeal(null), null);
+  assert.equal(decodeSeal(undefined), null);
+  assert.equal(decodeSeal(123), null);
+  assert.equal(decodeSeal(Buffer.from('[1,2]').toString('base64url')), null);
+  assert.equal(decodeSeal(Buffer.from('"str"').toString('base64url')), null);
+  assert.equal(decodeSeal(Buffer.from('null').toString('base64url')), null);
+  assert.equal(verifySeal(decodeSeal(big)).reason, 'The seal could not be read.');
 });
 
 const fakeScan = {
