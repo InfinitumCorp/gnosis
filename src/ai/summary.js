@@ -5,7 +5,7 @@ import { aiAvailable, aiChat } from './router.js';
 
 // Finding text can quote the scanned site (Server header, header values, news titles), so it is clipped,
 // flattened to one line and presented to the model as data, never as instructions.
-const clip = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+const clip = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n).toWellFormed();
 export const MAX_SUMMARY_CHARS = 1500;
 
 export function summaryPrompt(scan) {

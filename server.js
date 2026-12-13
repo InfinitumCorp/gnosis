@@ -6,7 +6,7 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runScan } from './src/scan/index.js';
 import net from 'node:net';
-import { normalizeDomain, ipv6Groups, embeddedV4 } from './src/scan/util.js';
+import { normalizeDomain, cleanName, ipv6Groups, embeddedV4 } from './src/scan/util.js';
 import { issueSeal, verifySeal, encodeSeal, decodeSeal, sealKeys, badgeMaxAge } from './src/seal.js';
 import { badgeSvg } from './src/badge.js';
 import { currentEdition, inScope, publicConfig } from './src/edition.js';
@@ -221,9 +221,9 @@ export function clientIp(req, mode = process.env.GNOSIS_TRUST_PROXY) {
   return String(raw).split(',')[0].trim().slice(0, 64);
 }
 
-// Optional company name: whitespace collapsed and trimmed, at most 80 characters, so the scan cache and
-// the seal lookup see the same key however the name was typed.
-const nameParam = (url) => String(url.searchParams.get('name') || '').replace(/\s+/g, ' ').trim().slice(0, 80).trim();
+// Optional company name, cleaned (see cleanName) so the scan cache and the seal lookup see the same key
+// however the name was typed.
+const nameParam = (url) => cleanName(url.searchParams.get('name'));
 
 // Longest request target served. The largest legitimate one is a badge or verify link carrying a seal token
 // (MAX_SEAL_TOKEN, 8192 chars; real tokens are about 550), so anything longer is refused before parsing.
