@@ -60,7 +60,11 @@ async function ctRows(domain, budgetMs = 45000) {
   const left = () => deadline - Date.now();
   const url = `https://crt.sh/?q=${encodeURIComponent('%.' + domain)}&output=json&exclude=expired`;
   const crtsh = (ms) => withTimeout(fetchJson(url, ms - 500), ms, 'Certificate Transparency')
-    .then((rows) => ({ rows: Array.isArray(rows) ? rows : [], complete: true }));
+    .then((rows) => {
+      // An error object is not an empty log: reading it as one would report a clean pass.
+      if (!Array.isArray(rows)) throw new Error('unexpected answer');
+      return { rows, complete: true };
+    });
   let firstErr;
   try { return await crtsh(Math.min(20000, left())); } catch (e) {
     if (e instanceof TooLargeError) throw e; // a retry would only download it again
