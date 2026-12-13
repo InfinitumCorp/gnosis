@@ -163,14 +163,25 @@ function send(res, status, body, headers = {}) {
   res.end(payload);
 }
 
+// The public/ file a request path may serve, or null. Only file types the app ships (TYPES) are served:
+// a stray source map, backup, archive or editor file dropped into public/ is never handed out as
+// application/octet-stream. Hidden names (.env, .git/, .DS_Store) and backslashes are refused outright.
+export function staticPath(path) {
+  const rel = normalize(path === '/' ? '/index.html' : String(path || '')).replace(/^([/\\])+/, '');
+  if (!rel || rel.includes('..') || rel.includes('\\') || rel.includes('\0')) return null;
+  if (rel.split('/').some((seg) => seg.startsWith('.'))) return null;
+  if (!Object.hasOwn(TYPES, extname(rel).toLowerCase())) return null;
+  return rel;
+}
+
 async function serveStatic(res, path) {
-  const rel = normalize(path === '/' ? '/index.html' : path).replace(/^([/\\])+/, '');
-  if (rel.includes('..')) return send(res, 404, 'Not found');
+  const rel = staticPath(path);
+  if (!rel) return send(res, 404, 'Not found');
   const file = join(ROOT, rel);
   if (!file.startsWith(ROOT)) return send(res, 404, 'Not found');
   try {
     let data = await readFile(file);
-    const type = TYPES[extname(file)] || 'application/octet-stream';
+    const type = TYPES[extname(file).toLowerCase()];
     if (type.startsWith('text/html')) {
       let html = data.toString('utf8')
         .replaceAll('%%CID_ISSUER%%', CONFIG.cidIssuer)
