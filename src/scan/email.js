@@ -287,6 +287,26 @@ export async function findDmarc(domain, lookupTxt = txt) {
   return { records: [], at: null };
 }
 
+// RFC 7489 7.1: a report address outside the policy domain's organization gets reports only if its domain
+// publishes "<policy domain>._report._dmarc.<destination>" TXT "v=DMARC1"; otherwise receivers send it nothing.
+// Returns the destination domains when every rua address is such an unauthorized one, else null. Anything not
+// certain is null: an internal address (without a public suffix list, a shared last two labels counts), an
+// https: or unreadable URI, a failed lookup, or more than `limit` destinations.
+export async function ruaUnauthorized(rua, at, lookupTxt, limit = 5) {
+  const org = (d) => d.split('.').slice(-2).join('.');
+  const hosts = new Set();
+  for (const uri of String(rua || '').split(',')) {
+    if (!uri.trim()) continue;
+    const m = uri.trim().match(/^mailto:[^!?@\s]+@([a-z0-9_.-]+?)\.?(?:![0-9]+[kmgt]?)?$/i);
+    const host = m?.[1].toLowerCase();
+    if (!host || !host.includes('.') || org(host) === org(at)) return null;
+    hosts.add(host);
+  }
+  if (!hosts.size || hosts.size > limit) return null;
+  const answers = await Promise.all([...hosts].map((h) => lookupTxt(`${at}._report._dmarc.${h}`)));
+  return answers.every((recs) => recs && !recs.some(isDmarcRecord)) ? [...hosts] : null;
+}
+
 export async function scanEmail(domain) {
   const out = [];
   const unknown = (id, title) => finding(id, title, 'info', 'This could not be checked from here right now (the DNS lookup did not complete).', null, 0);
@@ -391,6 +411,11 @@ export async function scanEmail(domain) {
     if (!t.rua) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', 'No rua address: you never see who is sending as you.', 'Add rua=mailto:dmarc@your-domain.', 1));
     // rua is a list of URIs (RFC 7489 6.4): a bare address (rua=dmarc@example.com) is ignored by receivers.
     else if (!t.rua.split(',').some((u) => /^\s*(mailto|https):\S/i.test(u))) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', `The rua value "${t.rua.slice(0, 60)}" is not a mailto: address, so receivers send no reports.`, 'Write it as rua=mailto:dmarc@your-domain.', 1));
+    else {
+      // Time-boxed and best effort: no answer means no finding.
+      const lost = await withTimeout(ruaUnauthorized(t.rua, dmarcSet.at, txt), 8000, 'DMARC report authorization').catch(() => null);
+      if (lost) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', `Reports are addressed to ${lost.slice(0, 2).join(', ')}, which has not authorized receiving them for ${dmarcSet.at}, so receivers that check send none and you never see who is sending as you.`, `Ask that provider to publish TXT "v=DMARC1" at ${dmarcSet.at}._report._dmarc.${lost[0]}, or use an address on your own domain.`, 1));
+    }
   }
 
   if (sendsMail && mtaSts !== undefined && tlsRpt !== undefined) {
