@@ -1446,3 +1446,30 @@ test('aiAllowed: military scans are not sent to the AI summary provider unless G
   assert.equal(aiAllowed('military', true, { GNOSIS_MIL_AI: '1' }), true);
   assert.equal(aiAllowed('military', false, { GNOSIS_MIL_AI: '1' }), false);
 });
+
+test('narrative: syndicated copies of one headline are listed once and still count toward risk density', async () => {
+  const { scanNarrative } = await import('../src/scan/narrative.js');
+  const art = (title, host) => ({ title, url: `https://${host}/story`, domain: host, seendate: '20261201T000000Z' });
+  const articles = [
+    art('Syndico faces fraud probe', 'a.test'),
+    art('Syndico faces fraud probe', 'b.test'),
+    art('SYNDICO FACES FRAUD PROBE !', 'c.test'),
+    art('Syndico opens new office', 'd.test'),
+    art('Syndico hit by lawsuit', 'e.test'),
+    art('', 'f.test'),
+    art('', 'g.test'),
+  ];
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (u) => new Response(JSON.stringify(/mode=artlist/.test(String(u)) ? { articles } : { timeline: [{ data: [] }] }));
+  const gap = process.env.GNOSIS_GDELT_GAP_MS;
+  process.env.GNOSIS_GDELT_GAP_MS = '0';
+  try {
+    const { facts } = await scanNarrative('syndico-test.com', 'Syndico Unique Org');
+    assert.deepEqual(facts.recent.map((a) => a.source), ['a.test', 'd.test', 'e.test', 'f.test', 'g.test']);
+    assert.deepEqual(facts.riskHeadlines.map((h) => h.url), ['https://a.test/story', 'https://e.test/story']);
+    assert.equal(facts.riskShare, Number((4 / 7).toFixed(3))); // every copy is still coverage
+  } finally {
+    globalThis.fetch = orig;
+    if (gap === undefined) delete process.env.GNOSIS_GDELT_GAP_MS; else process.env.GNOSIS_GDELT_GAP_MS = gap;
+  }
+});
