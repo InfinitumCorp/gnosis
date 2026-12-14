@@ -479,3 +479,25 @@ test('refund(ip, at) removes that exact slot, not a newer one from a concurrent 
   assert.equal(allow('refund-at', 2, t + 2000), true);
   assert.equal(allow('refund-at', 2, t + 3000), false);
 });
+
+test('another website cannot start scans from a visitor\'s browser', async () => {
+  const srv = http.createServer(handle);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  // http.get, not fetch(): fetch writes its own Sec-Fetch-Mode. The domain is invalid, so an accepted
+  // request ends at input validation (400) without any scan.
+  const status = (headers) => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: srv.address().port, path: '/api/scan?domain=bad', headers, agent: false }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
+  });
+  const fetched = (site, mode, dest) => ({ 'sec-fetch-site': site, 'sec-fetch-mode': mode, 'sec-fetch-dest': dest });
+  try {
+    for (const [mode, dest] of [['no-cors', 'image'], ['no-cors', 'script'], ['cors', 'empty'], ['navigate', 'iframe']]) {
+      assert.equal(await status(fetched('cross-site', mode, dest)), 403, `${mode} ${dest}`);
+    }
+    // The app's own calls, a followed link or typed address, and non-browser clients still work.
+    assert.equal(await status(fetched('same-origin', 'cors', 'empty')), 400);
+    assert.equal(await status(fetched('same-site', 'cors', 'empty')), 400);
+    assert.equal(await status(fetched('none', 'navigate', 'document')), 400);
+    assert.equal(await status(fetched('cross-site', 'navigate', 'document')), 400);
+    assert.equal(await status({}), 400);
+  } finally { srv.close(); }
+});

@@ -229,6 +229,14 @@ const nameParam = (url) => cleanName(url.searchParams.get('name'));
 // (MAX_SEAL_TOKEN, 8192 chars; real tokens are about 550), so anything longer is refused before parsing.
 export const MAX_URL_LENGTH = 10240;
 
+// A scan is started by a plain GET, so any web page could make its visitors' browsers run scans (an <img> or a
+// script tag is enough): using up their hourly limit, and spreading scans of a chosen domain over many addresses
+// that the per-client limit cannot see. Browsers label such requests Sec-Fetch-Site: cross-site, which a page
+// cannot forge. A link the person follows (a top-level navigation) and clients without the header still work.
+export function crossSiteSubrequest(headers = {}) {
+  return headers['sec-fetch-site'] === 'cross-site' && !(headers['sec-fetch-mode'] === 'navigate' && headers['sec-fetch-dest'] === 'document');
+}
+
 export async function handle(req, res) {
   if (typeof req.url !== 'string' || req.url.length > MAX_URL_LENGTH) return send(res, 414, { error: 'Request URL too long' });
   let url;
@@ -245,6 +253,7 @@ export async function handle(req, res) {
     if (p === '/api/config') return send(res, 200, publicConfig(EDITION));
 
     if (p === '/api/scan') {
+      if (crossSiteSubrequest(req.headers)) return send(res, 403, { error: 'Scans cannot be started from another website. Open {GNOSIS} and run the scan there.' });
       const domain = normalizeDomain(url.searchParams.get('domain') || '');
       if (!domain) return send(res, 400, { error: 'Enter a public domain name, like example.com.' });
       let who = null;

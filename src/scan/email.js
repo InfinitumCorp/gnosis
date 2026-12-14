@@ -1,4 +1,5 @@
 // Email impersonation defense: can someone send mail that looks like it came from this domain?
+import net from 'node:net';
 import { tryDns } from './resolve.js';
 import { assertPublicHost, finding, withTimeout } from './util.js';
 import { request, readCapped, tlsReason } from './web.js';
@@ -88,12 +89,45 @@ export function spfDuplicateModifier(spf) {
   return null;
 }
 
-// Follow up to `hops` SPF redirects. Returns { verdict, via } where via is the last redirect target,
-// or null when a redirect target could not be looked up.
-export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
+// RFC 7208 4.6: a syntax error anywhere in a record (a mistyped mechanism such as ipv4: or includes:, a bad
+// address or prefix length) is a permanent error, even when it follows the all. Returns the first bad term or
+// null. Domain names and macros are not validated, so an unusual but working record is never condemned.
+export function spfSyntaxError(spf) {
+  const prefix = (v, max) => v === undefined || Number(v) <= max;
+  const address = (value, isIp, max) => {
+    const [ip, len, ...rest] = value.split('/');
+    return !rest.length && isIp(ip) && (len === undefined || (/^\d{1,3}$/.test(len) && Number(len) <= max));
+  };
+  const valid = (term) => {
+    if (/^[a-z][a-z0-9_.-]*=/i.test(term)) return true; // modifier: redirect=, exp=, or one receivers ignore
+    const t = term.replace(/^[+\-~?]/, '');
+    if (/^all$/i.test(t)) return true;
+    if (/[;,]$/.test(t)) return false; // no domain or address ends this way (a pasted separator)
+    if (/^(include|exists):./i.test(t)) return true;
+    if (/^ptr(:.+)?$/i.test(t)) return true;
+    const ip = t.match(/^ip([46]):(.+)$/i);
+    if (ip) return ip[1] === '4' ? address(ip[2], net.isIPv4, 32) : address(ip[2], net.isIPv6, 128);
+    if (/^(a|mx):[^/]*%/i.test(t)) return true; // macro delimiters may include '/'
+    const host = t.match(/^(?:a|mx)(?::[^/]+)?(?:\/(\d{1,3}))?(?:\/\/(\d{1,3}))?$/i);
+    return Boolean(host) && prefix(host[1], 32) && prefix(host[2], 128);
+  };
+  return String(spf || '').trim().split(/\s+/).slice(1).find((t) => !valid(t)) ?? null;
+}
+
+// A redirect= in force (no all mechanism) whose target uses macros: only a receiver can expand it.
+const hasMacroRedirect = (spf) => {
+  const terms = String(spf || '').trim().split(/\s+/);
+  return !terms.some((t) => /^[+\-~?]?all$/i.test(t)) && terms.some((t) => /^redirect=.*%/i.test(t));
+};
+
+// Follow up to `hops` SPF redirects (receivers allow 10 DNS lookups, RFC 7208 4.6.4). Returns
+// { verdict, via } where via is the last redirect target, or null when a redirect target could not be looked up.
+export async function resolveSpfVerdict(spf, lookupTxt, hops = 10) {
   let rec = spf, via = null;
   const dup = spfDuplicateModifier(spf);
   if (dup) return { verdict: 'dupmod', via, mod: dup };
+  const bad = spfSyntaxError(spf);
+  if (bad) return { verdict: 'syntax', via, term: bad };
   // Mechanisms before a redirect are evaluated first, so a wide range there authorizes everyone too.
   const wide = spfWideRange(spf);
   if (wide) return { verdict: 'wide', via, wide };
@@ -109,9 +143,12 @@ export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
     rec = next[0];
     const d = spfDuplicateModifier(rec);
     if (d) return { verdict: 'dupmod', via, mod: d };
+    const term = spfSyntaxError(rec);
+    if (term) return { verdict: 'syntax', via, term };
   }
   const w = spfWideRange(rec);
-  return w ? { verdict: 'wide', via, wide: w } : { verdict: spfVerdict(rec), via };
+  if (w) return { verdict: 'wide', via, wide: w };
+  return { verdict: hasMacroRedirect(rec) ? 'macro' : spfVerdict(rec), via };
 }
 
 // DNS-querying terms in an SPF evaluation (RFC 7208 4.6.4): include, a, mx, ptr, exists and redirect,
@@ -121,9 +158,11 @@ export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
 // `broken`, when given, collects include: targets without exactly one SPF record (RFC 7208 5.2: permanent error).
 // `open`, when given, collects { name, term } for pass-qualified include: targets (reached through
 // pass-qualified includes before the all, or a redirect inside one) whose record passes every sender (+all or a wide range).
-export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 25, broken = null, open = null } = {}) {
+// `invalid`, when given, collects { name, term } (syntax error) or { name, dup } (repeated modifier) for targets
+// reached through any include before the all whose own record is a permanent error.
+export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 25, broken = null, open = null, invalid = null } = {}) {
   let count = 0, queries = 0;
-  const walk = async (rec, passing = true, nested = false) => {
+  const walk = async (rec, passing = true, nested = false, reached = true) => {
     const terms = rec.trim().split(/\s+/).slice(1);
     const hasAll = terms.some((t) => /^[+\-~?]?all$/i.test(t));
     const targets = [];
@@ -132,11 +171,11 @@ export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 
       const inc = t.match(/^[+\-~?]?include:(.+)$/i);
       const red = t.match(/^redirect=(.+)$/i);
       if (/^[+\-~?]?all$/i.test(t)) beforeAll = false;
-      if (inc) { count++; targets.push({ raw: inc[1], include: true, pass: passing && beforeAll && /^\+?include:/i.test(t) }); }
-      else if (red && !hasAll) { count++; targets.push({ raw: red[1], include: false, pass: passing }); }
+      if (inc) { count++; targets.push({ raw: inc[1], include: true, pass: passing && beforeAll && /^\+?include:/i.test(t), reach: reached && beforeAll }); }
+      else if (red && !hasAll) { count++; targets.push({ raw: red[1], include: false, pass: passing, reach: reached }); }
       else if (/^[+\-~?]?(a|mx|ptr)([:/]|$)/i.test(t) || /^[+\-~?]?exists:/i.test(t)) count++;
     }
-    for (const { raw, include, pass } of targets) {
+    for (const { raw, include, pass, reach } of targets) {
       if (count > limit) return;
       const name = raw.trim().toLowerCase().replace(/\.$/, '');
       if (name.includes('%') || !/^[a-z0-9_.-]+$/.test(name)) continue; // macros cannot be expanded here
@@ -145,12 +184,15 @@ export async function spfLookupCount(spf, lookupTxt, { limit = 10, maxQueries = 
       if (!recs) throw new Error('lookup failed');
       const next = recs.filter(isSpfRecord);
       if (next.length === 1) {
+        const dup = spfDuplicateModifier(next[0]);
+        const bad = dup ? null : spfSyntaxError(next[0]);
+        if (invalid && reach && (include || nested) && (dup || bad)) invalid.push(dup ? { name, dup } : { name, term: bad });
         // A redirect inside an included record hands that record's result to the include, so it counts too.
         if (open && pass && (include || nested)) {
           const term = spfWideRange(next[0]) || (spfVerdict(next[0]) === 'open' ? next[0].trim().split(/\s+/).find((x) => /^\+?all$/i.test(x)) : null);
           if (term) open.push({ name, term });
         }
-        await walk(next[0], pass, nested || include);
+        await walk(next[0], pass, nested || include, reach);
       }
       else if (broken && include) broken.push(name); // a broken redirect target is judged by resolveSpfVerdict
     }
@@ -252,6 +294,26 @@ export async function findDmarc(domain, lookupTxt = txt) {
   return { records: [], at: null };
 }
 
+// RFC 7489 7.1: a report address outside the policy domain's organization gets reports only if its domain
+// publishes "<policy domain>._report._dmarc.<destination>" TXT "v=DMARC1"; otherwise receivers send it nothing.
+// Returns the destination domains when every rua address is such an unauthorized one, else null. Anything not
+// certain is null: an internal address (without a public suffix list, a shared last two labels counts), an
+// https: or unreadable URI, a failed lookup, or more than `limit` destinations.
+export async function ruaUnauthorized(rua, at, lookupTxt, limit = 5) {
+  const org = (d) => d.split('.').slice(-2).join('.');
+  const hosts = new Set();
+  for (const uri of String(rua || '').split(',')) {
+    if (!uri.trim()) continue;
+    const m = uri.trim().match(/^mailto:[^!?@\s]+@([a-z0-9_.-]+?)\.?(?:![0-9]+[kmgt]?)?$/i);
+    const host = m?.[1].toLowerCase();
+    if (!host || !host.includes('.') || org(host) === org(at)) return null;
+    hosts.add(host);
+  }
+  if (!hosts.size || hosts.size > limit) return null;
+  const answers = await Promise.all([...hosts].map((h) => lookupTxt(`${at}._report._dmarc.${h}`)));
+  return answers.every((recs) => recs && !recs.some(isDmarcRecord)) ? [...hosts] : null;
+}
+
 export async function scanEmail(domain) {
   const out = [];
   const unknown = (id, title) => finding(id, title, 'info', 'This could not be checked from here right now (the DNS lookup did not complete).', null, 0);
@@ -296,33 +358,40 @@ export async function scanEmail(domain) {
     out.push(finding('mail.spf', 'Sender policy (SPF)', 'fail', 'More than one SPF record: receivers treat this as a permanent error and SPF stops protecting you.', 'Merge them into a single v=spf1 record.', 2));
   } else {
     // The lookup count is best effort: time-boxed, and an unknown count never changes the verdict.
-    const broken = [], open = [];
+    const broken = [], open = [], invalid = [];
     const [r, lookups] = await Promise.all([
       resolveSpfVerdict(spf, txt),
-      spf ? withTimeout(spfLookupCount(spf, txt, { broken, open }), 8000, 'SPF lookups').catch(() => null) : null,
+      spf ? withTimeout(spfLookupCount(spf, txt, { broken, open, invalid }), 8000, 'SPF lookups').catch(() => null) : null,
     ]);
     let v = r ? r.verdict : 'unknown';
+    // Verdicts that a failing or wide-open include: overrides.
+    const gradedByAll = ['strict', 'soft', 'neutral', 'macro'];
     if (lookups > 10 && v !== 'missing' && v !== 'unknown') v = 'toomany';
     // Forged mail matches no mechanism, so evaluation always reaches a broken include and ends in a
     // permanent error before -all/~all applies. Only trusted when the whole walk completed.
-    else if (lookups !== null && broken.length && ['strict', 'soft', 'neutral'].includes(v)) v = 'badinclude';
+    else if (lookups !== null && broken.length && gradedByAll.includes(v)) v = 'badinclude';
+    // Likewise an included record with a syntax error or repeated modifier is a permanent error.
+    else if (invalid.length && gradedByAll.includes(v)) v = 'invalidinclude';
     // An included record that passes every sender makes the include match any server, so the final
     // -all/~all is never reached. A found one is certain even if the rest of the walk did not finish.
-    else if (open.length && ['strict', 'soft', 'neutral'].includes(v)) v = 'openinclude';
+    else if (open.length && gradedByAll.includes(v)) v = 'openinclude';
     const via = r?.via ? ` (via redirect to ${r.via})` : '';
     const map = {
       unknown: ['info', 'SPF redirects to another domain whose record could not be looked up right now.', null, 0],
       dupmod: ['fail', `The SPF record${via ? ` at ${r?.via}` : ''} contains ${r?.mod}= more than once, so receivers treat SPF as a permanent error and it protects nothing.`, `Keep a single ${r?.mod}= in the record.`, 2],
+      syntax: ['fail', `The SPF record${via ? ` at ${r?.via}` : ''} has a syntax error ("${r?.term?.slice(0, 60)}"), so receivers treat SPF as a permanent error and it protects nothing.`, 'Correct or remove that term (for example ip4:, not ipv4:).', 2],
       broken: ['fail', `SPF redirects to ${r?.via}, which does not publish exactly one SPF record, so receivers treat SPF as a permanent error.`, 'Point redirect= at a domain with a single valid v=spf1 record.', 2],
       missing: dmarcRejectsAll
         ? ['warn', `No SPF record. DMARC ${dmarcTag}=reject${from} still stops forged mail at receivers that check it, but some filters rely on SPF alone.`, 'Publish v=spf1 with your real senders and -all (just v=spf1 -all if this domain sends no mail).', 2]
         : ['fail', 'No SPF record: anyone can claim to send mail from this domain.', 'Publish v=spf1 with your real senders and end it with -all (or ~all while testing); just v=spf1 -all if this domain sends no mail.', 2],
       badinclude: ['fail', `SPF includes ${broken[0]}, which does not publish exactly one SPF record, so receivers stop with a permanent error before the final all rule, and forged mail is not rejected by SPF.`, `Remove or correct include:${broken[0]}.`, 2],
+      invalidinclude: ['fail', `SPF includes ${invalid[0]?.name}, whose record ${invalid[0]?.dup ? `contains ${invalid[0].dup}= more than once` : `has a syntax error ("${invalid[0]?.term?.slice(0, 60)}")`}, so receivers treat your SPF as a permanent error and it protects nothing.`, `Remove include:${invalid[0]?.name} or have its owner correct that record.`, 2],
       openinclude: ['fail', `SPF includes ${open[0]?.name}, whose record contains ${open[0]?.term}, so every server on the internet passes your SPF through that include.`, `Remove include:${open[0]?.name} or have its owner replace ${open[0]?.term} with their real sending addresses.`, 2],
       toomany: ['fail', `SPF needs more than 10 DNS lookups through its includes, so receivers treat it as a permanent error and it protects nothing.`, 'Remove unused include: entries or flatten the record to 10 lookups or fewer.', 2],
       open: ['fail', `SPF ends in +all${via}, which authorizes every server on the internet.`, 'Replace +all with -all.', 2],
       wide: ['fail', `SPF authorizes ${r?.wide}${via}, an address range so wide that almost any server on the internet passes SPF.`, `Replace ${r?.wide} with the exact addresses of your mail senders.`, 2],
       neutral: ['warn', `SPF exists but does not tell receivers to reject other senders${via}.`, 'End the record with -all or ~all.', 2],
+      macro: ['warn', `SPF hands the decision to a redirect= that uses macros${via}, which this scan cannot expand, so it could not confirm that unknown senders are rejected.`, 'Point redirect= at a fixed domain, or end the record with -all or ~all.', 2],
       soft: ['pass', `SPF soft-fails unknown senders (~all)${via}.`, null, 2],
       strict: ['pass', `SPF rejects unknown senders (-all)${via}.`, null, 2],
     };
@@ -352,6 +421,11 @@ export async function scanEmail(domain) {
     if (!t.rua) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', 'No rua address: you never see who is sending as you.', 'Add rua=mailto:dmarc@your-domain.', 1));
     // rua is a list of URIs (RFC 7489 6.4): a bare address (rua=dmarc@example.com) is ignored by receivers.
     else if (!t.rua.split(',').some((u) => /^\s*(mailto|https):\S/i.test(u))) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', `The rua value "${t.rua.slice(0, 60)}" is not a mailto: address, so receivers send no reports.`, 'Write it as rua=mailto:dmarc@your-domain.', 1));
+    else {
+      // Time-boxed and best effort: no answer means no finding.
+      const lost = await withTimeout(ruaUnauthorized(t.rua, dmarcSet.at, txt), 8000, 'DMARC report authorization').catch(() => null);
+      if (lost) out.push(finding('mail.dmarc.rua', 'DMARC reporting', 'warn', `Reports are addressed to ${lost.slice(0, 2).join(', ')}, which has not authorized receiving them for ${dmarcSet.at}, so receivers that check send none and you never see who is sending as you.`, `Ask that provider to publish TXT "v=DMARC1" at ${dmarcSet.at}._report._dmarc.${lost[0]}, or use an address on your own domain.`, 1));
+    }
   }
 
   if (sendsMail && mtaSts !== undefined && tlsRpt !== undefined) {

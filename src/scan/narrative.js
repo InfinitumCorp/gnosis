@@ -163,10 +163,10 @@ export async function scanNarrative(domain, name) {
   Object.assign(facts, {
     mentions30d: vol.status === 'fulfilled' ? total : null, // null = the count could not be read (not zero)
     avgTone,
-    spikeZ: Number(sp.z.toFixed(2)),
+    spikeZ: vol.status === 'fulfilled' ? Number(sp.z.toFixed(2)) : null, // null = not checked, as above
     volume,
     tone: toneSeries,
-    riskShare: Number(risk.share.toFixed(3)),
+    riskShare: arts.status === 'fulfilled' ? Number(risk.share.toFixed(3)) : null,
     riskHeadlines: uniqueByTitle(risk.hits).slice(0, 6).map((h) => ({ ...h, url: articles.find((a) => a.title === h.title)?.url })),
     recent: uniqueByTitle(articles).slice(0, 8).map((a) => ({ title: a.title, url: a.url, source: a.domain, seen: a.seendate })),
   });

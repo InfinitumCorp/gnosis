@@ -1436,6 +1436,21 @@ test('cliReport prints the AI summary and shows terminal control characters as v
   assert.equal(terminalText(null), '');
 });
 
+test('cliReport says a scan was not scored instead of printing null, and never leaves "Fix first" empty', async () => {
+  const { cliReport } = await import('../src/cli-report.js');
+  const r = {
+    domain: 'example.com', durationMs: 10,
+    overall: { grade: '–', score: null }, pillars: { self: { grade: '–' }, enemy: { grade: '–' } },
+    sections: {}, priorities: [],
+  };
+  const unscored = cliReport(r);
+  assert.match(unscored, /overall – \(not scored\) {2}self – {2}enemy – /);
+  assert.doesNotMatch(unscored, /null|Fix first|Nothing urgent/);
+  // A scored scan with nothing to fix says so, as the web report does; a score of 0 is still a score.
+  assert.match(cliReport({ ...r, overall: { grade: 'A', score: 100 } }), /overall A \(100\)[\s\S]*Fix first:\n {2}Nothing urgent\./);
+  assert.match(cliReport({ ...r, overall: { grade: 'F', score: 0 } }), /overall F \(0\)/);
+});
+
 test('aiAllowed: military scans are not sent to the AI summary provider unless GNOSIS_MIL_AI=1', async () => {
   const { aiAllowed } = await import('../src/scan/index.js');
   assert.equal(aiAllowed('business', true, {}), true);
@@ -1502,4 +1517,35 @@ test('badge cuts a too-long domain at the front, so it never poses as its leadin
   assert.ok(left.text.startsWith('…') && left.text.endsWith('attacker-site.example'), left.text);
   assert.ok(!left.text.includes('yourbank'));
   assert.ok(svg.includes(`aria-label="{GNOSIS} Readiness Seal: ${domain} GRADE A"`));
+});
+
+test('effectiveCsp: a <meta> policy is enforced together with the header policy, not replaced by it', async () => {
+  const { effectiveCsp, cspSound, cspRestrictsScripts, cspAllowsInlineScripts, cspAllowsAnyScriptHost } = await import('../src/scan/web.js');
+  const meta = (p) => `<head><meta http-equiv="Content-Security-Policy" content="${p}"></head>`;
+  // A header that only controls framing, with the script policy in the page.
+  const both = effectiveCsp("frame-ancestors 'self'", meta("script-src 'self'"));
+  assert.equal(both, "frame-ancestors 'self', script-src 'self'");
+  assert.ok(cspRestrictsScripts(both) && !cspAllowsInlineScripts(both) && !cspAllowsAnyScriptHost(both));
+  assert.equal(cspSound(effectiveCsp("default-src 'self' 'unsafe-inline'", meta("script-src 'self'"))), true);
+  assert.equal(cspSound(effectiveCsp('default-src *', meta("default-src 'self'"))), true);
+  // Neither source limits scripts enough: still unsound.
+  assert.equal(cspSound(effectiveCsp('upgrade-insecure-requests', meta('img-src *'))), false);
+  // One source only, or none.
+  assert.equal(effectiveCsp(null, meta("default-src 'self'")), "default-src 'self'");
+  assert.equal(effectiveCsp("default-src 'self'", ''), "default-src 'self'");
+  assert.equal(effectiveCsp(null, ''), null);
+  // The page is only needed when the header does not settle the verdict by itself.
+  assert.equal(cspSound("default-src 'self'"), true);
+  for (const weak of [null, "frame-ancestors 'none'", "script-src 'unsafe-inline'", 'script-src https:']) assert.equal(cspSound(weak), false);
+});
+
+test('scanDns: a failed address lookup is not counted as zero addresses', async () => {
+  const { scanDns } = await import('../src/scan/dns.js');
+  const resolve = async (failed) => (await scanDns('acme.com', async (n, t) => (t === failed ? null : { answers: t === 'A' ? ['1.2.3.4'] : t === 'AAAA' ? ['2001:db8::1'] : [], secure: false })))
+    .findings.find((f) => f.id === 'dns.resolve');
+  const noA = await resolve('A');
+  assert.equal(noA.status, 'pass');
+  assert.equal(noA.detail, '1 IPv6 address(es); IPv4 could not be checked.');
+  assert.equal((await resolve('AAAA')).detail, '1 IPv4 address(es); IPv6 could not be checked.');
+  assert.equal((await resolve(null)).detail, '1 IPv4 and 1 IPv6 address(es).');
 });
