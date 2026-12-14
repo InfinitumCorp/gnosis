@@ -34,6 +34,9 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   `/api/seal` answers 409 for a scan that graded nothing (every check unreachable, overall grade `–`).
   It also answers 409 when a core check could not complete (website HTTPS/headers unreachable, SPF or DMARC
   lookup unfinished), so a host that drops scanner traffic is not sealed with a grade missing those checks.
+  When the scan was given an organization name, the signed payload records the name the news search used
+  (`newsName`) and `verify.html` shows it, since an unrelated name would find no bad press. The badge image
+  does not show it, so check the verify page.
   A seal expires 30 days after its scan; `/badge/<seal>.svg` is cached at most an hour and never past
   that expiry (`no-cache` once due), so an embedded badge does not keep showing a grade from an expired seal.
   Badges are served with their own lockdown CSP (`default-src 'none'` and `sandbox`, so an SVG opened directly

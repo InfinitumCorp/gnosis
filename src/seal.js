@@ -31,7 +31,11 @@ export function canonical(v) {
 }
 
 export function sealPayload(scan) {
+  // A supplied organization name decides what the news search looks for, and so the narrative grade: an
+  // unrelated one finds no bad press. The seal records the searched name so a verifier can judge it.
+  const newsName = scan.name ? scan.sections.narrative?.facts?.query : null;
   return {
+    ...(newsName ? { newsName } : {}),
     v: 1,
     product: '{GNOSIS}',
     domain: scan.domain,
