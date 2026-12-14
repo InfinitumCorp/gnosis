@@ -79,22 +79,52 @@ export function recentPoints(series, days = 3) {
   return Math.max(1, ts.filter((t) => t > last - days * 86400000).length);
 }
 
+// The same patterns in Russian, as [label, forms]. Russian words inflect, and \b only knows Latin letters, so
+// each entry is matched between non-letters. Where a bare stem would catch an ordinary word (искать,
+// санкционировать, штрафной, крахмал, отзывы) the endings are listed. ё is read as е.
+const RU_RISK_TERMS = [
+  ['мошенничество', 'мошенни\\p{L}*'],
+  ['иск', 'иск(?:а|у|ом|е|и|ов|ам|ами|ах)?|исков(?:ое|ого|ым|ой|ые|ых)|пода(?:л|ла|ли|ет|ют) в суд'],
+  ['утечка', 'утеч(?:к|ек)\\p{L}*'],
+  ['взлом', 'взлом\\p{L}*'],
+  ['уголовное дело', 'уголовн\\p{L}* дел\\p{L}*'],
+  ['расследование', 'расследовани\\p{L}*'],
+  ['обыски', 'обыск(?:а|у|ом|е|и|ов|ами|ах)?'],
+  ['обвинение', 'обвин\\p{L}*'],
+  ['хищение', 'хищени\\p{L}*|растрат\\p{L}*'],
+  ['взятка', 'взятк\\p{L}*|взяток|взяточни\\p{L}*'],
+  ['скандал', 'скандал\\p{L}*'],
+  ['банкротство', 'банкрот\\p{L}*'],
+  ['увольнения', 'увольнени\\p{L}*|сокращени\\p{L}* (?:штата|персонала|сотрудников)'],
+  ['санкции', 'санкци(?:я|и|ю|ей|й|ям|ями|ях)|(?:под)?санкционн\\p{L}*'],
+  ['штраф', 'штраф(?:а|у|ом|е|ы|ов|ам|ами|ах)?|(?:о)?штрафова\\p{L}*|оштраф\\p{L}*'],
+  ['вымогатели', 'вымогател\\p{L}*'],
+  ['сбой', 'сбо(?:й|я|ю|ем|е|и|ев|ям|ями|ях)'],
+  ['обвал', 'обвал\\p{L}*'],
+  ['крах', 'крах(?:а|у|ом|е)?'],
+  ['дефолт', 'дефолт\\p{L}*'],
+  ['отзыв лицензии', '(?:отозва\\p{L}*|отзыв(?:а|е)?) лицензи\\p{L}*'],
+].map(([term, forms]) => [term, new RegExp(`(?<![\\p{L}\\p{M}])(?:${forms.replace(/ /g, '\\s+')})(?![\\p{L}\\p{M}])`, 'u')]);
+
 export function riskShare(titles) {
   if (!titles.length) return { share: 0, hits: [] };
   const hits = [];
   for (const t of titles) {
-    const low = t.toLowerCase();
+    const low = t.normalize('NFC').toLowerCase().replace(/ё/g, 'е');
     // Plurals count too: "sanctions", "lawsuits", "outages", "breaches".
-    const term = RISK_TERMS.find((w) => new RegExp(`\\b${w.replace(/ /g, '\\s+')}(?:s|es)?\\b`).test(low));
+    const term = RISK_TERMS.find((w) => new RegExp(`\\b${w.replace(/ /g, '\\s+')}(?:s|es)?\\b`).test(low))
+      || RU_RISK_TERMS.find(([, forms]) => forms.test(low))?.[0];
     if (term) hits.push({ title: t, term });
   }
   return { share: hits.length / titles.length, hits };
 }
 
-// The risk terms are English words, while GDELT returns coverage in every language (each article names its
-// own). A Russian or German fraud headline matches none of them, so counting it as clean would pass coverage
-// nobody read. An article that names no language is checked.
-const checkable = (a) => !a.language || String(a.language).toLowerCase() === 'english';
+// The risk terms are English and Russian words, while GDELT returns coverage in every language (each article
+// names its own). A German or Chinese fraud headline matches none of them, so counting it as clean would pass
+// coverage nobody read. An article that names no language is checked.
+const READABLE = ['English', 'Russian'];
+const readableAs = (a) => READABLE.find((l) => l.toLowerCase() === String(a.language || '').toLowerCase());
+const checkable = (a) => !a.language || Boolean(readableAs(a));
 const MIN_HEADLINES = 5; // fewer than this is too little to judge a share by
 
 // Wire stories are reprinted by many outlets under the same headline (spacing, case and punctuation vary).
@@ -165,10 +195,10 @@ export async function scanNarrative(domain, name) {
   const avgTone = tones.length ? tones.reduce((a, b) => a + b, 0) / tones.length : null;
   const sp = spike(volume.map((d) => d.value), recentPoints(volume));
   const titles = (list) => list.map((a) => a.title || '');
-  const english = articles.filter(checkable);
-  const otherLanguages = articles.length - english.length;
-  const tooFewEnglish = otherLanguages > 0 && english.length < MIN_HEADLINES;
-  const risk = riskShare(titles(english));
+  const readable = articles.filter(checkable);
+  const otherLanguages = articles.length - readable.length;
+  const tooFewReadable = otherLanguages > 0 && readable.length < MIN_HEADLINES;
+  const risk = riskShare(titles(readable));
 
   Object.assign(facts, {
     mentions30d: vol.status === 'fulfilled' ? total : null, // null = the count could not be read (not zero)
@@ -176,7 +206,7 @@ export async function scanNarrative(domain, name) {
     spikeZ: vol.status === 'fulfilled' ? Number(sp.z.toFixed(2)) : null, // null = not checked, as above
     volume,
     tone: toneSeries,
-    riskShare: arts.status === 'fulfilled' && !tooFewEnglish ? Number(risk.share.toFixed(3)) : null,
+    riskShare: arts.status === 'fulfilled' && !tooFewReadable ? Number(risk.share.toFixed(3)) : null,
     // Shown from all coverage: a foreign headline that does carry a term is still worth reading.
     riskHeadlines: uniqueByTitle(riskShare(titles(articles)).hits).slice(0, 6).map((h) => ({ ...h, url: articles.find((a) => a.title === h.title)?.url })),
     recent: uniqueByTitle(articles).slice(0, 8).map((a) => ({ title: a.title, url: a.url, source: a.domain, seen: a.seendate })),
@@ -208,10 +238,13 @@ export async function scanNarrative(domain, name) {
     out.push(finding('nar.spike', 'Attention spike', 'info', 'The 30-day volume of coverage could not be read right now, so surges were not checked.', null, 0));
   }
 
-  if (tooFewEnglish && articles.length >= MIN_HEADLINES) {
-    out.push(finding('nar.risk', 'Risk-story density (RiskFab™)', 'info', `Risk language is checked in English headlines only, and just ${english.length} of ${articles.length} recent headlines are in English, too few to judge.`, null, 0));
+  if (tooFewReadable && articles.length >= MIN_HEADLINES) {
+    out.push(finding('nar.risk', 'Risk-story density (RiskFab™)', 'info', `Risk language is checked in English and Russian headlines only, and just ${readable.length} of ${articles.length} recent headlines are in those languages, too few to judge.`, null, 0));
   } else if (articles.length >= MIN_HEADLINES) {
-    const which = otherLanguages ? 'recent English headlines' : 'recent headlines';
+    // Name the languages read whenever that says something: others were skipped, or Russian terms applied.
+    const read = READABLE.filter((l) => readable.some((a) => readableAs(a) === l));
+    const named = otherLanguages || read.includes('Russian');
+    const which = named && read.length ? `recent ${read.join(' and ')} headlines` : 'recent headlines';
     const unread = otherLanguages ? ` ${otherLanguages} headline(s) in other languages were not checked.` : '';
     out.push(risk.share >= 0.25
       ? finding('nar.risk', 'Risk-story density (RiskFab™)', 'fail', `${Math.round(risk.share * 100)}% of ${which} carry risk language (${[...new Set(risk.hits.map((h) => h.term))].slice(0, 5).join(', ')}).${unread}`, 'A risk story is forming. This is where Reflexive Capital Warfare™ exposure assessment starts.', 3)
