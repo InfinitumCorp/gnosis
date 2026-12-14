@@ -408,6 +408,13 @@ export function metaCsp(html) {
   return policies.length ? policies.join(', ') : null;
 }
 
+// Does this policy limit scripts, with no bare 'unsafe-inline' and no wildcard script source?
+export const cspSound = (v) => cspRestrictsScripts(v) && !cspAllowsInlineScripts(v) && !cspAllowsAnyScriptHost(v);
+
+// The policy browsers enforce on the home page: the header's and the <meta> tags' together (CSP3: every
+// policy applies), so a header that only sets frame-ancestors does not hide a script policy in the page.
+export const effectiveCsp = (header, html) => [header, metaCsp(html)].filter(Boolean).join(', ') || null;
+
 // The referrer policy a page sets in <meta name="referrer" content="..."> (HTML 4.2.5.1, honoured by browsers
 // like the header). Legacy values are mapped (never, default, always, origin-when-crossorigin); each tag with
 // a known policy replaces the previous one and an unknown one is ignored, so the last known one wins. Only
@@ -760,14 +767,14 @@ export async function scanWeb(domain) {
     try {
       const r = await get(`https://${host}/`, { redirect: 'follow' });
       homeUrl = r.finalUrl || null;
-      // Only the headers are needed, unless the CSP or Referrer-Policy header is missing: browsers also honour
-      // both when set in <meta> tags in the page's head, so the start of an HTML page is read for them.
-      // A header, when sent, is what is judged.
+      // Only the headers are needed, unless the CSP header does not settle the verdict or Referrer-Policy is
+      // missing: browsers also honour both when set in <meta> tags in the page's head, so the start of an HTML
+      // page is read for them. A <meta> CSP adds to the header's; a Referrer-Policy header is judged alone.
       // An Imperva response (X-Iinfo) is also read, as its bot check can only be told from the page.
-      const html = (!r.headers.get('content-security-policy') || !r.headers.get('referrer-policy') || r.headers.get('x-iinfo')) && r.status >= 200 && r.status < 300 && /html/i.test(r.headers.get('content-type') || '')
+      const html = (!cspSound(r.headers.get('content-security-policy')) || !r.headers.get('referrer-policy') || r.headers.get('x-iinfo')) && r.status >= 200 && r.status < 300 && /html/i.test(r.headers.get('content-type') || '')
         ? await readCapped(r, 65536).catch(() => '')
         : (r.body?.cancel().catch(() => {}), '');
-      const meta = html ? { 'content-security-policy': metaCsp(html), 'referrer-policy': metaReferrer(html) } : {};
+      const referrerMeta = html ? metaReferrer(html) : null;
       // A bot-protection, rate-limit or error page is not the site: its missing headers would be false fails.
       if (r.status === 403 || refusedScan(r.status)) { facts.refused = r.status; throw new Error(`HTTP ${r.status}`); }
       const wall = botChallenge(r.headers, html);
@@ -786,7 +793,8 @@ export async function scanWeb(domain) {
       facts.server = h.get('server') || null;
       facts.poweredBy = h.get('x-powered-by') || null;
       for (const [name, label, risk, fix, w] of HEADER_CHECKS) {
-        const v = h.get(name) || meta[name] || null;
+        const v = name === 'content-security-policy' ? effectiveCsp(h.get(name), html)
+          : h.get(name) || (name === 'referrer-policy' && referrerMeta) || null;
         if (name === 'strict-transport-security' && v) { out.push(hstsFinding(v, label, w, { plain: Boolean(downgrade) })); continue; }
         if (name === 'content-security-policy' && !v && h.get('content-security-policy-report-only')) {
           out.push(finding(`web.h.${name}`, label, 'warn', 'CSP is report-only, so nothing is blocked yet.', 'Enforce the policy once reports are clean.', w));
@@ -820,7 +828,7 @@ export async function scanWeb(domain) {
           out.push(finding(`web.h.${name}`, label, 'warn', `Referrer-Policy is ${referrerPolicyLeaks(v)}, which still sends full page URLs to other HTTPS sites.`, fix, w));
           continue;
         }
-        out.push(v ? finding(`web.h.${name}`, label, 'pass', h.get(name) ? 'Present.' : 'Present (in a <meta> tag on the home page).', null, w) : finding(`web.h.${name}`, label, w >= 2 ? 'fail' : 'warn', risk, fix, w));
+        out.push(v ? finding(`web.h.${name}`, label, 'pass', (name === 'content-security-policy' ? cspSound(h.get(name)) : h.get(name)) ? 'Present.' : 'Present (in a <meta> tag on the home page).', null, w) : finding(`web.h.${name}`, label, w >= 2 ? 'fail' : 'warn', risk, fix, w));
       }
       const frame = framingRestricted(h.get('x-frame-options'), h.get('content-security-policy'));
       out.push(frame ? finding('web.h.frame', 'Clickjacking protection', 'pass', 'Framing is restricted.', null, 1)

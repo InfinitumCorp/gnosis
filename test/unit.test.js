@@ -1518,3 +1518,23 @@ test('badge cuts a too-long domain at the front, so it never poses as its leadin
   assert.ok(!left.text.includes('yourbank'));
   assert.ok(svg.includes(`aria-label="{GNOSIS} Readiness Seal: ${domain} GRADE A"`));
 });
+
+test('effectiveCsp: a <meta> policy is enforced together with the header policy, not replaced by it', async () => {
+  const { effectiveCsp, cspSound, cspRestrictsScripts, cspAllowsInlineScripts, cspAllowsAnyScriptHost } = await import('../src/scan/web.js');
+  const meta = (p) => `<head><meta http-equiv="Content-Security-Policy" content="${p}"></head>`;
+  // A header that only controls framing, with the script policy in the page.
+  const both = effectiveCsp("frame-ancestors 'self'", meta("script-src 'self'"));
+  assert.equal(both, "frame-ancestors 'self', script-src 'self'");
+  assert.ok(cspRestrictsScripts(both) && !cspAllowsInlineScripts(both) && !cspAllowsAnyScriptHost(both));
+  assert.equal(cspSound(effectiveCsp("default-src 'self' 'unsafe-inline'", meta("script-src 'self'"))), true);
+  assert.equal(cspSound(effectiveCsp('default-src *', meta("default-src 'self'"))), true);
+  // Neither source limits scripts enough: still unsound.
+  assert.equal(cspSound(effectiveCsp('upgrade-insecure-requests', meta('img-src *'))), false);
+  // One source only, or none.
+  assert.equal(effectiveCsp(null, meta("default-src 'self'")), "default-src 'self'");
+  assert.equal(effectiveCsp("default-src 'self'", ''), "default-src 'self'");
+  assert.equal(effectiveCsp(null, ''), null);
+  // The page is only needed when the header does not settle the verdict by itself.
+  assert.equal(cspSound("default-src 'self'"), true);
+  for (const weak of [null, "frame-ancestors 'none'", "script-src 'unsafe-inline'", 'script-src https:']) assert.equal(cspSound(weak), false);
+});
