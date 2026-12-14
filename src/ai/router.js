@@ -1,6 +1,6 @@
 // Routes a chat request across Google (priority 10 by default) and any configured providers, with failover and cool-downs.
 // AI_PROVIDER_ORDER (comma list of provider names, "google" included) overrides priority order.
-import { googleAvailable, googleChat, stripThought } from './google.js';
+import { googleAvailable, googleChat, answerText } from './google.js';
 import { loadProviders } from './providers.js';
 import { authHeaders, buildRequest, parseResponse, rankDiscovered } from './adapters.js';
 
@@ -73,7 +73,9 @@ async function tryProvider(p, messages, { tier, env, fetchImpl, timeoutMs, extra
         last = new Error(`${p.name}: HTTP ${r.status}`); continue;
       }
       const out = parseResponse(p, await r.json());
-      return { text: stripThought(out.text), tool_calls: out.tool_calls, model, provider: p.name };
+      const text = answerText(out.text);
+      if (!text && !out.tool_calls.length) { last = new Error(`${p.name}: empty answer`); continue; }
+      return { text, tool_calls: out.tool_calls, model, provider: p.name };
     } catch (e) {
       if (e.code === 'FATAL') throw e;
       st.cool.set(id, Date.now() + 120000); last = e;

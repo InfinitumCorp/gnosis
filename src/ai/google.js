@@ -52,6 +52,13 @@ export function stripThought(text) {
   }
 }
 
+// The answer in a complete reply, or '' when there is none. A reply cut off by max_tokens can end inside its
+// reasoning block: that unfinished reasoning is not an answer and must not be shown as one.
+export function answerText(text) {
+  const s = stripThought(text);
+  return THOUGHT_OPEN.test(s) || !s.trim() ? '' : s;
+}
+
 // Streaming version: push(chunk) returns the text safe to emit; buffers until a leading block closes.
 export function createThoughtStripper() {
   let buf = '', decided = false;
@@ -142,7 +149,10 @@ export async function googleChat(messages, { tier = 'smart', env = process.env, 
         continue;
       }
       const j = await r.json();
-      const text = stripThought(j.choices?.[0]?.message?.content ?? '');
+      const msg = j.choices?.[0]?.message;
+      const text = answerText(msg?.content ?? '');
+      // No text and no tool call: try the next model. Not benched, as the cause may be this one request.
+      if (!text && !msg?.tool_calls?.length) { last = new Error('empty answer'); continue; }
       return { text, model, provider: 'google', raw: j };
     } catch (e) {
       if (e.code === 'GEO' || e.code === 'FATAL') throw e;
