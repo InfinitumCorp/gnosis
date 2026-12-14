@@ -114,9 +114,15 @@ export function spfSyntaxError(spf) {
   return String(spf || '').trim().split(/\s+/).slice(1).find((t) => !valid(t)) ?? null;
 }
 
-// Follow up to `hops` SPF redirects. Returns { verdict, via } where via is the last redirect target,
-// or null when a redirect target could not be looked up.
-export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
+// A redirect= in force (no all mechanism) whose target uses macros: only a receiver can expand it.
+const hasMacroRedirect = (spf) => {
+  const terms = String(spf || '').trim().split(/\s+/);
+  return !terms.some((t) => /^[+\-~?]?all$/i.test(t)) && terms.some((t) => /^redirect=.*%/i.test(t));
+};
+
+// Follow up to `hops` SPF redirects (receivers allow 10 DNS lookups, RFC 7208 4.6.4). Returns
+// { verdict, via } where via is the last redirect target, or null when a redirect target could not be looked up.
+export async function resolveSpfVerdict(spf, lookupTxt, hops = 10) {
   let rec = spf, via = null;
   const dup = spfDuplicateModifier(spf);
   if (dup) return { verdict: 'dupmod', via, mod: dup };
@@ -141,7 +147,8 @@ export async function resolveSpfVerdict(spf, lookupTxt, hops = 3) {
     if (term) return { verdict: 'syntax', via, term };
   }
   const w = spfWideRange(rec);
-  return w ? { verdict: 'wide', via, wide: w } : { verdict: spfVerdict(rec), via };
+  if (w) return { verdict: 'wide', via, wide: w };
+  return { verdict: hasMacroRedirect(rec) ? 'macro' : spfVerdict(rec), via };
 }
 
 // DNS-querying terms in an SPF evaluation (RFC 7208 4.6.4): include, a, mx, ptr, exists and redirect,
@@ -357,15 +364,17 @@ export async function scanEmail(domain) {
       spf ? withTimeout(spfLookupCount(spf, txt, { broken, open, invalid }), 8000, 'SPF lookups').catch(() => null) : null,
     ]);
     let v = r ? r.verdict : 'unknown';
+    // Verdicts that a failing or wide-open include: overrides.
+    const gradedByAll = ['strict', 'soft', 'neutral', 'macro'];
     if (lookups > 10 && v !== 'missing' && v !== 'unknown') v = 'toomany';
     // Forged mail matches no mechanism, so evaluation always reaches a broken include and ends in a
     // permanent error before -all/~all applies. Only trusted when the whole walk completed.
-    else if (lookups !== null && broken.length && ['strict', 'soft', 'neutral'].includes(v)) v = 'badinclude';
+    else if (lookups !== null && broken.length && gradedByAll.includes(v)) v = 'badinclude';
     // Likewise an included record with a syntax error or repeated modifier is a permanent error.
-    else if (invalid.length && ['strict', 'soft', 'neutral'].includes(v)) v = 'invalidinclude';
+    else if (invalid.length && gradedByAll.includes(v)) v = 'invalidinclude';
     // An included record that passes every sender makes the include match any server, so the final
     // -all/~all is never reached. A found one is certain even if the rest of the walk did not finish.
-    else if (open.length && ['strict', 'soft', 'neutral'].includes(v)) v = 'openinclude';
+    else if (open.length && gradedByAll.includes(v)) v = 'openinclude';
     const via = r?.via ? ` (via redirect to ${r.via})` : '';
     const map = {
       unknown: ['info', 'SPF redirects to another domain whose record could not be looked up right now.', null, 0],
@@ -382,6 +391,7 @@ export async function scanEmail(domain) {
       open: ['fail', `SPF ends in +all${via}, which authorizes every server on the internet.`, 'Replace +all with -all.', 2],
       wide: ['fail', `SPF authorizes ${r?.wide}${via}, an address range so wide that almost any server on the internet passes SPF.`, `Replace ${r?.wide} with the exact addresses of your mail senders.`, 2],
       neutral: ['warn', `SPF exists but does not tell receivers to reject other senders${via}.`, 'End the record with -all or ~all.', 2],
+      macro: ['warn', `SPF hands the decision to a redirect= that uses macros${via}, which this scan cannot expand, so it could not confirm that unknown senders are rejected.`, 'Point redirect= at a fixed domain, or end the record with -all or ~all.', 2],
       soft: ['pass', `SPF soft-fails unknown senders (~all)${via}.`, null, 2],
       strict: ['pass', `SPF rejects unknown senders (-all)${via}.`, null, 2],
     };
