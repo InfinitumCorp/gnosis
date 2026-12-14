@@ -309,7 +309,9 @@ export async function handle(req, res) {
 
     if (p === '/api/verify') {
       const seal = decodeSeal(url.searchParams.get('seal'));
-      return send(res, 200, { ...verifySeal(seal), payload: seal?.payload || null });
+      const v = verifySeal(seal);
+      // Contents that failed the check are whatever the sender typed: never hand them back to be read as a grade.
+      return send(res, 200, { ...v, payload: v.valid ? seal.payload : null });
     }
 
     if (p.startsWith('/badge/') && p.endsWith('.svg')) {

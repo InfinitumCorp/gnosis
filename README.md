@@ -30,7 +30,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   in-memory, per instance, and keyed like the scan rate limit (see `GNOSIS_TRUST_PROXY`).
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
   `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
-  signed by another key, or a link that could not be read (truncated or garbled).
+  signed by another key, or a link that could not be read (truncated or garbled). `payload` is then `null`, so
+  unverified contents cannot be read as a grade (an expired seal is still `valid` with `stale: true`).
   `/api/seal` answers 409 for a scan that graded nothing (every check unreachable, overall grade `–`).
   It also answers 409 when a core check could not complete (website HTTPS/headers unreachable, SPF or DMARC
   lookup unfinished), so a host that drops scanner traffic is not sealed with a grade missing those checks.
