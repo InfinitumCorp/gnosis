@@ -65,7 +65,10 @@ export async function scanDns(domain, lookup = tryDns) {
       ? finding('dns.resolve', 'Domain resolves', 'warn', `${domain} has no address of its own; only www.${domain} does, so visitors who type ${domain} get an error.`, `Point ${domain} at the site (A/AAAA or ALIAS record) and redirect it to www.${domain}.`, 1)
       : finding('dns.resolve', 'Domain resolves', 'fail', 'No A or AAAA record was found for the apex domain.', 'Publish an A/AAAA record (or confirm the domain is spelled correctly).', 3));
   }
-  else out.push(finding('dns.resolve', 'Domain resolves', 'pass', `${a?.answers.length || 0} IPv4 and ${aaaa?.answers.length || 0} IPv6 address(es).`, null, 1));
+  // A lookup that failed has no count: "0 IPv4" would claim there is no address.
+  else out.push(finding('dns.resolve', 'Domain resolves', 'pass', !a ? `${aaaa.answers.length} IPv6 address(es); IPv4 could not be checked.`
+    : !aaaa ? `${a.answers.length} IPv4 address(es); IPv6 could not be checked.`
+    : `${a.answers.length} IPv4 and ${aaaa.answers.length} IPv6 address(es).`, null, 1));
 
   if (aaaa) out.push(finding('dns.ipv6', 'IPv6 reachable', aaaa.answers.length ? 'pass' : 'info',
     aaaa.answers.length ? 'The apex domain publishes IPv6 addresses.' : 'No IPv6 address published. Not a risk, but modern networks prefer it.', null, 0));

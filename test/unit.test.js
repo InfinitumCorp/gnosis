@@ -1538,3 +1538,14 @@ test('effectiveCsp: a <meta> policy is enforced together with the header policy,
   assert.equal(cspSound("default-src 'self'"), true);
   for (const weak of [null, "frame-ancestors 'none'", "script-src 'unsafe-inline'", 'script-src https:']) assert.equal(cspSound(weak), false);
 });
+
+test('scanDns: a failed address lookup is not counted as zero addresses', async () => {
+  const { scanDns } = await import('../src/scan/dns.js');
+  const resolve = async (failed) => (await scanDns('acme.com', async (n, t) => (t === failed ? null : { answers: t === 'A' ? ['1.2.3.4'] : t === 'AAAA' ? ['2001:db8::1'] : [], secure: false })))
+    .findings.find((f) => f.id === 'dns.resolve');
+  const noA = await resolve('A');
+  assert.equal(noA.status, 'pass');
+  assert.equal(noA.detail, '1 IPv6 address(es); IPv4 could not be checked.');
+  assert.equal((await resolve('AAAA')).detail, '1 IPv4 address(es); IPv6 could not be checked.');
+  assert.equal((await resolve(null)).detail, '1 IPv4 and 1 IPv6 address(es).');
+});
