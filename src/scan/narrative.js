@@ -91,6 +91,12 @@ export function riskShare(titles) {
   return { share: hits.length / titles.length, hits };
 }
 
+// The risk terms are English words, while GDELT returns coverage in every language (each article names its
+// own). A Russian or German fraud headline matches none of them, so counting it as clean would pass coverage
+// nobody read. An article that names no language is checked.
+const checkable = (a) => !a.language || String(a.language).toLowerCase() === 'english';
+const MIN_HEADLINES = 5; // fewer than this is too little to judge a share by
+
 // Wire stories are reprinted by many outlets under the same headline (spacing, case and punctuation vary).
 // The lists shown to people keep the first copy of each; an item without a title is never treated as a copy.
 export function uniqueByTitle(items) {
@@ -158,7 +164,11 @@ export async function scanNarrative(domain, name) {
   const tones = toneSeries.map((d) => d.value).filter((v) => v !== 0);
   const avgTone = tones.length ? tones.reduce((a, b) => a + b, 0) / tones.length : null;
   const sp = spike(volume.map((d) => d.value), recentPoints(volume));
-  const risk = riskShare(articles.map((a) => a.title || ''));
+  const titles = (list) => list.map((a) => a.title || '');
+  const english = articles.filter(checkable);
+  const otherLanguages = articles.length - english.length;
+  const tooFewEnglish = otherLanguages > 0 && english.length < MIN_HEADLINES;
+  const risk = riskShare(titles(english));
 
   Object.assign(facts, {
     mentions30d: vol.status === 'fulfilled' ? total : null, // null = the count could not be read (not zero)
@@ -166,8 +176,9 @@ export async function scanNarrative(domain, name) {
     spikeZ: vol.status === 'fulfilled' ? Number(sp.z.toFixed(2)) : null, // null = not checked, as above
     volume,
     tone: toneSeries,
-    riskShare: arts.status === 'fulfilled' ? Number(risk.share.toFixed(3)) : null,
-    riskHeadlines: uniqueByTitle(risk.hits).slice(0, 6).map((h) => ({ ...h, url: articles.find((a) => a.title === h.title)?.url })),
+    riskShare: arts.status === 'fulfilled' && !tooFewEnglish ? Number(risk.share.toFixed(3)) : null,
+    // Shown from all coverage: a foreign headline that does carry a term is still worth reading.
+    riskHeadlines: uniqueByTitle(riskShare(titles(articles)).hits).slice(0, 6).map((h) => ({ ...h, url: articles.find((a) => a.title === h.title)?.url })),
     recent: uniqueByTitle(articles).slice(0, 8).map((a) => ({ title: a.title, url: a.url, source: a.domain, seen: a.seendate })),
   });
 
@@ -197,12 +208,16 @@ export async function scanNarrative(domain, name) {
     out.push(finding('nar.spike', 'Attention spike', 'info', 'The 30-day volume of coverage could not be read right now, so surges were not checked.', null, 0));
   }
 
-  if (articles.length >= 5) {
+  if (tooFewEnglish && articles.length >= MIN_HEADLINES) {
+    out.push(finding('nar.risk', 'Risk-story density (RiskFab™)', 'info', `Risk language is checked in English headlines only, and just ${english.length} of ${articles.length} recent headlines are in English, too few to judge.`, null, 0));
+  } else if (articles.length >= MIN_HEADLINES) {
+    const which = otherLanguages ? 'recent English headlines' : 'recent headlines';
+    const unread = otherLanguages ? ` ${otherLanguages} headline(s) in other languages were not checked.` : '';
     out.push(risk.share >= 0.25
-      ? finding('nar.risk', 'Risk-story density (RiskFab™)', 'fail', `${Math.round(risk.share * 100)}% of recent headlines carry risk language (${[...new Set(risk.hits.map((h) => h.term))].slice(0, 5).join(', ')}).`, 'A risk story is forming. This is where Reflexive Capital Warfare™ exposure assessment starts.', 3)
+      ? finding('nar.risk', 'Risk-story density (RiskFab™)', 'fail', `${Math.round(risk.share * 100)}% of ${which} carry risk language (${[...new Set(risk.hits.map((h) => h.term))].slice(0, 5).join(', ')}).${unread}`, 'A risk story is forming. This is where Reflexive Capital Warfare™ exposure assessment starts.', 3)
       : risk.share >= 0.1
-        ? finding('nar.risk', 'Risk-story density (RiskFab™)', 'warn', `${Math.round(risk.share * 100)}% of recent headlines carry risk language.`, 'Track repeat claims and sources before algorithms amplify them.', 3)
-        : finding('nar.risk', 'Risk-story density (RiskFab™)', 'pass', 'Few recent headlines carry risk language.', null, 2));
+        ? finding('nar.risk', 'Risk-story density (RiskFab™)', 'warn', `${Math.round(risk.share * 100)}% of ${which} carry risk language.${unread}`, 'Track repeat claims and sources before algorithms amplify them.', 3)
+        : finding('nar.risk', 'Risk-story density (RiskFab™)', 'pass', `Few ${which} carry risk language.${unread}`, null, 2));
   } else if (arts.status === 'rejected') {
     out.push(finding('nar.risk', 'Risk-story density (RiskFab™)', 'info', 'Recent headlines could not be read from the news index right now, so risk language was not checked.', null, 0));
   }
