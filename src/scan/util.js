@@ -35,14 +35,14 @@ export function normalizeDomain(input) {
   return s;
 }
 
-// Optional company name, as used by the server and the CLI. Control characters and bidirectional overrides
+// Optional company name, as used by the server and the CLI. Control characters and bidirectional controls
 // (which could reorder the text of a report) are removed, whitespace is collapsed, and the name is cut to 80
 // whole characters: a cut through an emoji or other non-BMP character would leave half of a surrogate pair,
 // which makes encodeURIComponent throw and lose the narrative section.
 export const MAX_NAME_CHARS = 80;
 export function cleanName(input) {
   const s = String(input || '').toWellFormed().replace(/\s+/g, ' ')
-    .replace(/[\p{Cc}؜‎‏‪-‮⁦-⁩]/gu, '').replace(/ {2,}/g, ' ').trim();
+    .replace(/[\p{Cc}\p{Bidi_Control}]/gu, '').replace(/ {2,}/g, ' ').trim();
   return Array.from(s).slice(0, MAX_NAME_CHARS).join('').trim();
 }
 

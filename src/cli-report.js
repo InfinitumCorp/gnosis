@@ -5,7 +5,7 @@
 // carry terminal escape sequences (clear the screen, rewrite earlier lines, set the window title). Control
 // characters are shown as visible \uXXXX escapes; only newlines and tabs are kept, and only where asked.
 export function terminalText(s, { multiline = false } = {}) {
-  const re = multiline ? /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g : /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+  const re = multiline ? /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g : /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
   return String(s ?? '').replace(re, (c) => (c === '\n' || c === '\t' || c === '\r' ? ' ' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
 }
 
