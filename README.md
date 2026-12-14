@@ -2,7 +2,7 @@
 
 Exposure intelligence by Infinitum Corporation: passive, public checks of a domain's website/TLS, email
 impersonation, DNS and certificate surface ("know yourself") plus narrative exposure ("know the enemy"),
-graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies; Node 20+.
+graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies; Node 24.7+.
 
 ## Run
 - `npm start` - server on `PORT` (default 8787). Configuration: see `.env.example`.
@@ -43,6 +43,12 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
   IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
+  `/api/scan` answers 403 to requests another website makes in a visitor's browser (`Sec-Fetch-Site: cross-site`:
+  images, scripts, fetches, frames), so a third-party page cannot spend visitors' scan limits or spread scans
+  over their addresses. Followed links, same-site pages and clients that send no `Sec-Fetch-*` headers (curl,
+  server-side integrations) are not affected.
+  Identical scans (same domain and name) that are already running are shared: the later request waits for that
+  result and uses no rate-limit slot.
   Request URLs longer than 10240 characters get `414` before parsing (the longest seal link is about 8200).
   Static files are served only from `public/` and only for shipped types (html, js, css, svg, png, ico, json,
   txt, webmanifest); hidden names (`.env`, `.git/`) and stray `.map`/`.bak` files answer 404.
