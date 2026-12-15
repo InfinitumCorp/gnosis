@@ -30,10 +30,14 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   in-memory, per instance, and keyed like the scan rate limit (see `GNOSIS_TRUST_PROXY`).
 - Production: set `GNOSIS_SEAL_KEY` (Ed25519 PKCS#8 PEM) or seals stop verifying after a restart.
   `/api/verify` answers `valid: false` with a reason: changed contents, a signature mismatch, a seal
-  signed by another key, or a link that could not be read (truncated or garbled).
+  signed by another key, or a link that could not be read (truncated or garbled). `payload` is then `null`, so
+  unverified contents cannot be read as a grade (an expired seal is still `valid` with `stale: true`).
   `/api/seal` answers 409 for a scan that graded nothing (every check unreachable, overall grade `–`).
   It also answers 409 when a core check could not complete (website HTTPS/headers unreachable, SPF or DMARC
   lookup unfinished), so a host that drops scanner traffic is not sealed with a grade missing those checks.
+  When the scan was given an organization name, the signed payload records the name the news search used
+  (`newsName`) and `verify.html` shows it, since an unrelated name would find no bad press. The badge image
+  does not show it, so check the verify page.
   A seal expires 30 days after its scan; `/badge/<seal>.svg` is cached at most an hour and never past
   that expiry (`no-cache` once due), so an embedded badge does not keep showing a grade from an expired seal.
   Badges are served with their own lockdown CSP (`default-src 'none'` and `sandbox`, so an SVG opened directly
@@ -103,12 +107,13 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 - AI summary input is the finding text, clipped and marked as untrusted data (it can quote the scanned site).
 - DNS TXT data in presentation form (Cloudflare DoH) is unescaped per RFC 1035 5.1: `\DDD` decimal bytes are rebuilt and read as UTF-8, `\X` is `X`.
 - Certificate Transparency: crt.sh, falling back to SSLMate Cert Spotter (free tier, small hourly quota).
-- Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage" or a silently missing check; the numbers that depend on it are `null` in the report facts and show as a dash in the web report; a query GDELT refuses is reported as such, not as a timeout; calls share one rate-limited queue, and a call still queued when its scan stops waiting is dropped without being sent, so a busy server never works through a backlog of abandoned lookups; when the first call is still refused with 429 after its retry, the other two are not sent, since GDELT is rate-limiting the scanner's address); the headline lists show a story reprinted by several outlets once, while the risk-language share still counts every copy). AI summary: the configured LLM providers (below).
+  If a later Cert Spotter page fails or runs out of time, the pages already read are reported as a minimum.
+- Narrative: the GDELT news index (a call that fails is reported as unknown, never as "no coverage" or a silently missing check; the numbers that depend on it are `null` in the report facts and show as a dash in the web report; a query GDELT refuses is reported as such, not as a timeout; calls share one rate-limited queue, and a call still queued when its scan stops waiting is dropped without being sent, so a busy server never works through a backlog of abandoned lookups; when the first call is still refused with 429 after its retry, the other two are not sent, since GDELT is rate-limiting the scanner's address); the headline lists show a story reprinted by several outlets once, while the risk-language share still counts every copy; the risk terms are English and Russian, so the share is computed over headlines in those two languages only, the finding says how many in other languages were not checked, and with fewer than 5 English or Russian headlines among other-language coverage it is reported as not judged instead of a pass). AI summary: the configured LLM providers (below).
 - `GNOSIS_OFFLINE=1` skips CT, GDELT and AI and uses only the system resolver for DNS.
 
 
 ## Google free AI (Gemini free tier)
-When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-language `aiSummary` written by Google's Gemini API free tier (key from the AI Studio project on theinfinitumcorp@gmail.com; see `.env.example`). Models are chosen automatically ("auto/best"): the model list is fetched and cached ~6 h, ranked by tier, and on 429/403/404/5xx/timeout the next model is tried. With no key, on any failure, or when the summary takes longer than `GNOSIS_AI_SUMMARY_MS` (default 30 s), the scan is returned unchanged. The military edition sends no findings to an AI provider (no `aiSummary`) unless `GNOSIS_MIL_AI=1` opts in, e.g. for a provider run on premises.
+When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-language `aiSummary` written by Google's Gemini API free tier (key from the AI Studio project on theinfinitumcorp@gmail.com; see `.env.example`). Models are chosen automatically ("auto/best"): the model list is fetched and cached ~6 h, ranked by tier, and on 429/403/404/5xx/timeout, or a reply with no answer in it (empty, or cut off inside its reasoning block), the next model is tried. With no key, on any failure, or when the summary takes longer than `GNOSIS_AI_SUMMARY_MS` (default 30 s), the scan is returned unchanged. The military edition sends no findings to an AI provider (no `aiSummary`) unless `GNOSIS_MIL_AI=1` opts in, e.g. for a provider run on premises.
 
 - The key stays on the server; clients never hold it.
 - Only the public scan result is sent. Never send end-to-end-encrypted content or keys to a model. The free tier lets Google use prompts to improve its products.
@@ -117,7 +122,7 @@ When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-lang
 
 ## Add any LLM (by configuration only)
 Set `AI_PROVIDERS_JSON` (or point `AI_PROVIDERS_FILE` at a JSON file) to an array of providers. No code change needed. Fields: `name`, `kind` (`openai` = any OpenAI-compatible server, `anthropic` = Messages API, `gemini` = the Google provider), `baseUrl`, `apiKeyEnv` (the NAME of the env var holding the key), `smart` / `fast` (list tried in order, also for `gemini` entries, or `"auto"` to discover via `GET /models` / Google's own ranking), `priority` (Google is 10; lower runs first; default 50), optional `headers` (no secrets) and `enabled`.
-Keys are never stored in the JSON: an entry with a literal key, a credential-named header (`Authorization`, `Cookie`, anything with key, token, secret or password in its name), a header value that is plainly a key (`Bearer ...`, `sk-...`, `AIza...`), or credentials in the URL is rejected, and a bad entry is skipped with one warning. Failover and cool-downs match the Google provider (429/5xx/timeout moves on; zero-quota cools 24 h). `AI_PROVIDER_ORDER=google,mistral` overrides priority. If every provider fails, the scan is returned unchanged.
+Keys are never stored in the JSON: an entry with a literal key, a credential-named header (`Authorization`, `Cookie`, anything with key, token, secret or password in its name), a header value that is plainly a key (`Bearer ...`, `sk-...`, `AIza...`), or credentials in the URL is rejected, and a bad entry is skipped with one warning. Failover and cool-downs match the Google provider (429/5xx/timeout moves on; zero-quota cools 24 h; an empty answer moves on without a cool-down). `AI_PROVIDER_ORDER=google,mistral` overrides priority. If every provider fails, the scan is returned unchanged.
 
 ```json
 [

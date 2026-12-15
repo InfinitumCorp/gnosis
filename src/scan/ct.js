@@ -30,20 +30,26 @@ const CERTSPOTTER = 'https://api.certspotter.com';
 
 // Fallback CT source for when crt.sh is down (it often answers 502 under load): SSLMate Cert Spotter,
 // free and unauthenticated with a small hourly quota. It returns unexpired issuances, paginated via
-// Link rel="next"; at most `pages` pages are read, and complete=false means the counts are a floor.
-export async function certSpotterRows(domain, { fetchImpl = fetch, pages = 3, ms = 8000, maxBytes = 4 * 1024 * 1024 } = {}) {
+// Link rel="next"; at most `pages` pages are read within `budgetMs`, and complete=false means the counts
+// are a floor. A later page that fails (quota, timeout, dropped or garbled answer) keeps the ones before it.
+export async function certSpotterRows(domain, { fetchImpl = fetch, pages = 3, ms = 8000, budgetMs = Infinity, maxBytes = 4 * 1024 * 1024 } = {}) {
   let url = `${CERTSPOTTER}/v1/issuances?domain=${encodeURIComponent(domain)}&include_subdomains=true&expand=dns_names`;
   const rows = [];
+  const deadline = Date.now() + budgetMs;
   for (let i = 0; i < pages; i++) {
-    const r = await fetchImpl(url, { headers: { 'user-agent': UA, accept: 'application/json' }, signal: AbortSignal.timeout(ms) });
-    if (!r.ok) {
-      r.body?.cancel().catch(() => {});
-      if (i === 0) throw new Error(`HTTP ${r.status}`);
-      return { rows, complete: false }; // e.g. quota hit on a later page: keep what we have
+    let r, j;
+    try {
+      r = await fetchImpl(url, { headers: { 'user-agent': UA, accept: 'application/json' }, signal: AbortSignal.timeout(Math.max(1, Math.min(ms, deadline - Date.now()))) });
+      if (!r.ok) {
+        r.body?.cancel().catch(() => {});
+        throw new Error(`HTTP ${r.status}`);
+      }
+      try { j = JSON.parse(await readAll(r, maxBytes)); } catch (e) { if (e instanceof TooLargeError) throw e; throw new Error('not JSON'); }
+      if (!Array.isArray(j)) throw new Error('unexpected answer');
+    } catch (e) {
+      if (i === 0 || e instanceof TooLargeError) throw e;
+      return { rows, complete: false };
     }
-    let j;
-    try { j = JSON.parse(await readAll(r, maxBytes)); } catch (e) { if (e instanceof TooLargeError) throw e; throw new Error('not JSON'); }
-    if (!Array.isArray(j)) throw new Error('unexpected answer');
     for (const c of j) rows.push({ name_value: (Array.isArray(c?.dns_names) ? c.dns_names : []).join('\n'), not_after: c?.not_after });
     const next = /<([^>]+)>\s*;\s*rel="?next"?/i.exec(r.headers.get('link') || '');
     if (!next || !j.length) return { rows, complete: true };
@@ -70,7 +76,8 @@ async function ctRows(domain, budgetMs = 45000) {
     if (e instanceof TooLargeError) throw e; // a retry would only download it again
     firstErr = e;
   }
-  try { return await withTimeout(certSpotterRows(domain), Math.min(15000, left()), 'Certificate Transparency'); } catch (e) {
+  const room = Math.min(15000, left()); // the pages stop first, so a slow later one cannot lose the earlier ones
+  try { return await withTimeout(certSpotterRows(domain, { budgetMs: room - 500 }), room, 'Certificate Transparency'); } catch (e) {
     if (e instanceof TooLargeError) throw e;
   }
   if (left() < 5000) throw firstErr;
