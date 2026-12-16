@@ -206,19 +206,36 @@ async function serveStatic(res, path) {
   } catch { send(res, 404, 'Not found'); }
 }
 
+// Cloudflare's published edge ranges (https://www.cloudflare.com/ips/).
+const CLOUDFLARE = new net.BlockList();
+for (const cidr of ['173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18',
+  '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14',
+  '172.64.0.0/13', '131.0.72.0/22', '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32',
+  '2a06:98c0::/29', '2c0f:f248::/32']) {
+  const [address, prefix] = cidr.split('/');
+  CLOUDFLARE.addSubnet(address, Number(prefix), net.isIPv6(address) ? 'ipv6' : 'ipv4');
+}
+const fromCloudflare = (ip) => net.isIP(ip) > 0 && CLOUDFLARE.check(ip, net.isIPv6(ip) ? 'ipv6' : 'ipv4');
+const firstAddress = (v) => String(v || '').split(',')[0].trim().slice(0, 64);
+
 // Which header carries the real client IP (used for the rate limit and the audit log). Clients can send
 // these headers themselves, so trust only the one your proxy overwrites:
 // GNOSIS_TRUST_PROXY=cloudflare (CF-Connecting-IP) | xff (first X-Forwarded-For, e.g. Vercel) | none (socket).
-// Unset keeps the original behaviour: CF-Connecting-IP, then X-Forwarded-For, then the socket.
+// Unset on Vercel (req.behindVercel, set by api/index.js): X-Forwarded-For, which Vercel overwrites, and
+// CF-Connecting-IP only when that address is Cloudflare's, i.e. Cloudflare really is in front.
+// Unset elsewhere keeps the original behaviour: CF-Connecting-IP, then X-Forwarded-For, then the socket.
 export function clientIp(req, mode = process.env.GNOSIS_TRUST_PROXY) {
   const h = req.headers || {};
   const sock = req.socket?.remoteAddress || '';
   const m = String(mode || '').trim().toLowerCase();
-  const raw = m === 'none' ? sock
-    : m === 'cloudflare' ? h['cf-connecting-ip'] || sock
-      : m === 'xff' ? h['x-forwarded-for'] || sock
-        : h['cf-connecting-ip'] || h['x-forwarded-for'] || sock;
-  return String(raw).split(',')[0].trim().slice(0, 64);
+  if (m === 'none') return firstAddress(sock);
+  if (m === 'cloudflare') return firstAddress(h['cf-connecting-ip'] || sock);
+  if (m === 'xff') return firstAddress(h['x-forwarded-for'] || sock);
+  if (req.behindVercel) {
+    const from = firstAddress(h['x-forwarded-for'] || sock);
+    return (fromCloudflare(from) && firstAddress(h['cf-connecting-ip'])) || from;
+  }
+  return firstAddress(h['cf-connecting-ip'] || h['x-forwarded-for'] || sock);
 }
 
 // Optional company name, cleaned (see cleanName) so the scan cache and the seal lookup see the same key

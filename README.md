@@ -46,6 +46,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   name's leading labels; the SVG's accessible label and `verify.html` carry the whole domain.
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
+  Unset on Vercel, the address comes from `X-Forwarded-For` (which Vercel overwrites), and `CF-Connecting-IP`
+  counts only when that address is in Cloudflare's published ranges.
   IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
   `/api/scan` answers 403 to requests another website makes in a visitor's browser (`Sec-Fetch-Site: cross-site`:
   images, scripts, fetches, frames), so a third-party page cannot spend visitors' scan limits or spread scans

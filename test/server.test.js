@@ -131,6 +131,26 @@ test('clientIp trusts only the configured proxy header', async () => {
   assert.equal(clientIp({ headers: {}, socket: { remoteAddress: '3.3.3.3' } }, 'cloudflare'), '3.3.3.3');
 });
 
+test('clientIp on Vercel ignores a CF-Connecting-IP the client sent itself', async () => {
+  const { clientIp } = await import('../server.js');
+  const on = (forged, from, extra = {}) => ({ behindVercel: true, headers: { 'cf-connecting-ip': forged, 'x-forwarded-for': from, ...extra }, socket: { remoteAddress: '10.0.0.1' } });
+  assert.equal(clientIp(on('1.1.1.1', '203.0.113.9'), undefined), '203.0.113.9');
+  assert.equal(clientIp(on('1.1.1.1', '2001:db8::9'), ''), '2001:db8::9');
+  // Cloudflare in front of Vercel: the connecting address is Cloudflare's, so its header names the visitor.
+  assert.equal(clientIp(on('198.51.100.7', '104.16.1.1'), undefined), '198.51.100.7');
+  assert.equal(clientIp(on('198.51.100.7', '2606:4700::1'), undefined), '198.51.100.7');
+  assert.equal(clientIp({ behindVercel: true, headers: { 'x-forwarded-for': '104.16.1.1' } }, undefined), '104.16.1.1');
+  // An explicit setting still wins.
+  assert.equal(clientIp(on('1.1.1.1', '203.0.113.9'), 'cloudflare'), '1.1.1.1');
+});
+
+test('the Vercel entry marks requests so the client address is read the Vercel way', async () => {
+  const { default: vercel } = await import('../api/index.js');
+  const req = { method: 'POST', url: '/api/index?p=/api/health', headers: {} };
+  await vercel(req, { writeHead() {}, end() {} });
+  assert.equal(req.behindVercel, true);
+});
+
 test('readAll returns small bodies and refuses oversized ones', async () => {
   const { readAll, TooLargeError } = await import('../src/scan/util.js');
   assert.equal(await readAll(new Response('{"a":1}'), 100), '{"a":1}');
