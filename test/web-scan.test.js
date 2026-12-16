@@ -138,3 +138,19 @@ test('scanWeb checks www when the bare domain has no address, and skips a privat
   assert.deepEqual(priv.findings.map((x) => x.id), ['web.reach']);
   assert.deepEqual(requested, []);
 });
+
+// LinkedIn answers bots with 999, which Response refuses; the report must say what was answered.
+test('scanWeb reports a status outside HTTP\'s range as a refusal, not as a failed request', async () => {
+  const refusal = { status: 999 };
+  const { findings, facts, f } = await scan(refusal, {
+    extra: { [`http://${DOMAIN}/`]: refusal, [`https://${DOMAIN}/.well-known/security.txt`]: refusal },
+  });
+  assert.equal(facts.refused, 999);
+  for (const id of ['web.headers', 'web.securitytxt']) {
+    assert.equal(f[id].status, 'info', id);
+    assert.match(f[id].detail, /HTTP 999/);
+  }
+  assert.equal(f['web.redirect'].status, 'info');
+  assert.match(f['web.redirect'].detail, /Plain HTTP answered 999/);
+  assert.deepEqual(findings.filter((x) => x.id.startsWith('web.h.')), []);
+});
