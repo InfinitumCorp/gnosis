@@ -1,4 +1,7 @@
 (async () => {
+  // Another seal pasted into the same tab changes only the part after '#', which loads no new page: reload,
+  // so the previous seal's verdict never stays on screen under the new address.
+  globalThis.addEventListener?.('hashchange', () => location.reload());
   const token = location.hash.slice(1);
   const out = document.getElementById('v-result');
   const detail = document.getElementById('v-detail');
