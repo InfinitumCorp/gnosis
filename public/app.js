@@ -70,6 +70,13 @@
     $('r-score').textContent = r.overall.score === null ? '' : `${r.overall.score} / 100`;
     for (const k of ['self', 'enemy']) { const g = r.pillars[k].grade; $(`p-${k}`).textContent = g; $(`p-${k}`).className = `pgrade ${gradeClass(g)}`; }
 
+    // Always reset: a scan with no summary must not sit under the previous domain's one.
+    const ai = r.aiSummary;
+    $('r-summary').hidden = !ai?.text;
+    $('r-summary-text').textContent = ai?.text || '';
+    const by = [ai?.provider, ai?.model].filter(Boolean).join(' ');
+    $('r-summary-by').textContent = ai?.text ? `Written by AI${by ? ` (${by})` : ''} from the findings in this report. Check it against them.` : '';
+
     const pri = $('r-priorities'); pri.replaceChildren();
     if (!r.priorities.length) pri.append(el('li', {}, el('b', { text: 'Nothing urgent.' }), 'Keep watching: exposure changes every time someone ships.'));
     for (const p of r.priorities) pri.append(el('li', {}, el('b', {}, el('span', { class: `chip ${p.status}`, text: p.status }), ' ', p.title), p.fix));
