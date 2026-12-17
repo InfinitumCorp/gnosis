@@ -70,6 +70,13 @@
     $('r-score').textContent = r.overall.score === null ? '' : `${r.overall.score} / 100`;
     for (const k of ['self', 'enemy']) { const g = r.pillars[k].grade; $(`p-${k}`).textContent = g; $(`p-${k}`).className = `pgrade ${gradeClass(g)}`; }
 
+    // Always reset: a scan with no summary must not sit under the previous domain's one.
+    const ai = r.aiSummary;
+    $('r-summary').hidden = !ai?.text;
+    $('r-summary-text').textContent = ai?.text || '';
+    const by = [ai?.provider, ai?.model].filter(Boolean).join(' ');
+    $('r-summary-by').textContent = ai?.text ? `Written by AI${by ? ` (${by})` : ''} from the findings in this report. Check it against them.` : '';
+
     const pri = $('r-priorities'); pri.replaceChildren();
     if (!r.priorities.length) pri.append(el('li', {}, el('b', { text: 'Nothing urgent.' }), 'Keep watching: exposure changes every time someone ships.'));
     for (const p of r.priorities) pri.append(el('li', {}, el('b', {}, el('span', { class: `chip ${p.status}`, text: p.status }), ' ', p.title), p.fix));
@@ -110,14 +117,17 @@
   $('print-btn').addEventListener('click', () => window.print());
 
   $('seal-btn').addEventListener('click', async () => {
-    if (!last) return;
-    const q = new URLSearchParams({ domain: last.domain }); if (last.name) q.set('name', last.name);
+    const scan = last;
+    if (!scan) return;
+    const q = new URLSearchParams({ domain: scan.domain }); if (scan.name) q.set('name', scan.name);
     // Same failure handling as the scan form: a network error or a non-JSON platform error page shows a message.
     let res, data;
-    try { res = await fetch(`/api/seal?${q}`); data = await res.json().catch(() => ({})); } catch (err) { setStatus('status', err.message, true); return; }
+    try { res = await fetch(`/api/seal?${q}`); data = await res.json().catch(() => ({})); } catch (err) { if (scan === last) setStatus('status', err.message, true); return; }
+    // Another report was rendered while this seal was on its way: it belongs to the earlier one.
+    if (scan !== last) return;
     if (!res.ok || !data.badgeUrl) { setStatus('status', data.error || 'The scan failed.', true); return; }
     $('seal-img').src = data.badgeUrl; $('seal-verify').href = data.verifyUrl;
-    $('seal-embed').value = `<a href="${data.verifyUrl}"><img src="${data.badgeUrl}" alt="{GNOSIS} Readiness Seal: ${last.domain}" width="300" height="64"></a>`;
+    $('seal-embed').value = `<a href="${data.verifyUrl}"><img src="${data.badgeUrl}" alt="{GNOSIS} Readiness Seal: ${scan.domain}" width="300" height="64"></a>`;
     $('seal-out').hidden = false;
   });
 

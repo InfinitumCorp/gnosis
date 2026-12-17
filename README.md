@@ -46,6 +46,8 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
   name's leading labels; the SVG's accessible label and `verify.html` carry the whole domain.
   Rate limit and scan cache are in-memory, per instance. Set `GNOSIS_TRUST_PROXY` (`cloudflare`, `xff` or
   `none`) to the proxy in front of the server, or clients can dodge the rate limit with a forged IP header.
+  Unset on Vercel, the address comes from `X-Forwarded-For` (which Vercel overwrites), and `CF-Connecting-IP`
+  counts only when that address is in Cloudflare's published ranges.
   IPv6 clients are counted per /64 (one subscriber or VM gets a whole /64), IPv4-mapped addresses as IPv4.
   `/api/scan` answers 403 to requests another website makes in a visitor's browser (`Sec-Fetch-Site: cross-site`:
   images, scripts, fetches, frames), so a third-party page cannot spend visitors' scan limits or spread scans
@@ -113,7 +115,7 @@ graded A-F, with a signed, verifiable Readiness Seal. Zero runtime dependencies;
 
 
 ## Google free AI (Gemini free tier)
-When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-language `aiSummary` written by Google's Gemini API free tier (key from the AI Studio project on theinfinitumcorp@gmail.com; see `.env.example`). Models are chosen automatically ("auto/best"): the model list is fetched and cached ~6 h, ranked by tier, and on 429/403/404/5xx/timeout, or a reply with no answer in it (empty, or cut off inside its reasoning block), the next model is tried. With no key, on any failure, or when the summary takes longer than `GNOSIS_AI_SUMMARY_MS` (default 30 s), the scan is returned unchanged. The military edition sends no findings to an AI provider (no `aiSummary`) unless `GNOSIS_MIL_AI=1` opts in, e.g. for a provider run on premises.
+When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, scans get a short plain-language `aiSummary` written by Google's Gemini API free tier (key from the AI Studio project on theinfinitumcorp@gmail.com; see `.env.example`). Models are chosen automatically ("auto/best"): the model list is fetched and cached ~6 h, ranked by tier, and on 429/403/404/5xx/timeout, or a reply with no answer in it (empty, or cut off inside its reasoning block), the next model is tried. With no key, on any failure, or when the summary takes longer than `GNOSIS_AI_SUMMARY_MS` (default 30 s), the scan is returned unchanged. The web report shows it under "In plain language", marked as AI-written with the model's name, as plain text; the CLI prints it too. The military edition sends no findings to an AI provider (no `aiSummary`) unless `GNOSIS_MIL_AI=1` opts in, e.g. for a provider run on premises.
 
 - The key stays on the server; clients never hold it.
 - Only the public scan result is sent. Never send end-to-end-encrypted content or keys to a model. The free tier lets Google use prompts to improve its products.

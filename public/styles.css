@@ -94,6 +94,7 @@ textarea{font:12px/1.4 var(--mono);resize:vertical}
 .desc{color:var(--muted);font-size:15px;line-height:22px;margin:0;max-width:85%}
 .block{margin:60px 0}
 .section-title{font-size:clamp(28px,3vw,40px);letter-spacing:-.035em;line-height:1.15;margin:0 0 22px;font-weight:400}
+.summary{white-space:pre-line;overflow-wrap:anywhere;max-width:70ch;margin:0}
 .priorities{margin:0;padding:0;list-style:none;counter-reset:p;background:var(--paper);border:1px solid var(--line);border-radius:var(--r-xl);padding:8px 24px}
 .priorities li{counter-increment:p;position:relative;border-top:1px solid var(--hairline);padding:22px 0 22px 46px;color:var(--muted)}
 .priorities li:first-child{border-top:0}
