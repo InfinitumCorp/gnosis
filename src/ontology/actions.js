@@ -3,18 +3,80 @@
  * Declares Action Types bound to Object Types, parameter validation, RBAC/ABAC policy checks, dry-run, and audit logging.
  */
 
+import { createHash } from 'node:crypto';
+import { audit } from '../audit.js';
+import { canonical } from '../seal.js';
+
+const digest = (value) => createHash('sha256').update(canonical(value ?? null)).digest('hex');
+
+// The audit sink: a file path means the repo's append-only, hash-chained audit log (src/audit.js);
+// an object with append(event) -> Promise is used as-is (e.g. a shared ledger).
+function toLedger(auditLedger) {
+  if (auditLedger === null || auditLedger === undefined) return null;
+  if (typeof auditLedger === 'string' && auditLedger.trim()) {
+    const file = auditLedger;
+    return { append: (event) => audit(file, event) };
+  }
+  if (typeof auditLedger === 'object' && typeof auditLedger.append === 'function') return auditLedger;
+  throw new Error('auditLedger must be an audit log file path or an object with append(event)');
+}
+
 class OntologyActions {
   /**
    * @param {Object} registry - OntologyRegistry instance
-   * @param {Object} [auditLedger] - Optional audit ledger for append-only audit logging
+   * @param {string|{append: Function}} [auditLedger] - Audit log file path (hash-chained, src/audit.js) or a ledger with append(event)
    */
   constructor(registry, auditLedger = null) {
     if (!registry) {
       throw new Error('OntologyActions requires an OntologyRegistry instance');
     }
     this.registry = registry;
-    this.auditLedger = auditLedger;
+    this.auditLedger = toLedger(auditLedger);
     this.actionTypes = new Map();
+    this.auditErrors = [];
+    this._pending = new Set();
+  }
+
+  // Append one event; never throws synchronously. Failures are kept in auditErrors and surface
+  // from flush() and perform(), so a missing audit entry is never silent.
+  _record(event) {
+    if (!this.auditLedger) return null;
+    let p;
+    try { p = Promise.resolve(this.auditLedger.append(event)); } catch (err) { p = Promise.reject(err); }
+    this._pending.add(p);
+    p.catch((err) => { this.auditErrors.push(err); }).finally(() => this._pending.delete(p));
+    return p;
+  }
+
+  /** Wait for every audit write issued so far; throws the first audit failure, if any. */
+  async flush() {
+    await Promise.allSettled([...this._pending]);
+    if (this.auditErrors.length) {
+      const err = this.auditErrors[0];
+      throw new Error(`Ontology audit write failed: ${err && err.message ? err.message : err}`);
+    }
+  }
+
+  /**
+   * Strict execution: like execute(), but waits for the audit entry and fails if it was not written.
+   * Dry runs write nothing and return at once.
+   */
+  async perform(actionName, instance, params = {}, context = {}) {
+    let result;
+    try {
+      result = this.execute(actionName, instance, params, context);
+    } catch (err) {
+      if (err && err.auditEntry) await err.auditEntry.catch(() => {});
+      throw err;
+    }
+    if (result.audit) {
+      try {
+        result.auditEntry = await result.audit;
+      } catch (err) {
+        throw new Error(`Action ${actionName} applied but its audit entry was not written: ${err.message}`);
+      }
+    }
+    return result;
   }
 
   /**
@@ -82,20 +144,40 @@ class OntologyActions {
       throw new Error(`Action parameter validation failed: ${paramErrors.join('; ')}`);
     }
 
-    // 3. Policy check (RBAC / ABAC)
+    const typeDef = this.registry.objectTypes.get(actionDef.targetObjectType);
+    const primaryKey = instance[typeDef.primaryKey];
+    const userId = context.user?.id || 'anonymous';
+
+    // 3. Policy check (RBAC / ABAC); denials are audited too (not for dry runs)
     if (actionDef.policy) {
       const user = context.user || { roles: [] };
+      let denial = null;
       if (actionDef.policy.roles) {
         const hasRole = actionDef.policy.roles.some(r => user.roles && user.roles.includes(r));
         if (!hasRole) {
-          throw new Error(`Policy denied: user lacks required roles [${actionDef.policy.roles.join(', ')}]`);
+          denial = `Policy denied: user lacks required roles [${actionDef.policy.roles.join(', ')}]`;
         }
       }
-      if (typeof actionDef.policy.check === 'function') {
+      if (!denial && typeof actionDef.policy.check === 'function') {
         const allowed = actionDef.policy.check(user, instance, params);
         if (!allowed) {
-          throw new Error('Policy denied by custom ABAC check');
+          denial = 'Policy denied by custom ABAC check';
         }
+      }
+      if (denial) {
+        const err = new Error(denial);
+        if (!context.dryRun) {
+          const p = this._record({
+            type: 'ONTOLOGY_ACTION_DENIED',
+            action: actionName,
+            targetType: actionDef.targetObjectType,
+            primaryKey,
+            userId,
+            reason: denial
+          });
+          if (p) err.auditEntry = p;
+        }
+        throw err;
       }
     }
 
@@ -124,28 +206,32 @@ class OntologyActions {
     const updatedInstance = actionDef.handler(JSON.parse(JSON.stringify(instance)), params, context);
     this.registry.validateObjectInstance(actionDef.targetObjectType, updatedInstance);
 
-    // 7. Record immutable audit log entry if ledger is available
-    if (this.auditLedger && typeof this.auditLedger.sealRecord === 'function') {
-      try {
-        this.auditLedger.sealRecord({
-          type: 'ONTOLOGY_ACTION',
-          action: actionName,
-          targetType: actionDef.targetObjectType,
-          primaryKey: updatedInstance[this.registry.objectTypes.get(actionDef.targetObjectType).primaryKey],
-          userId: context.user?.id || 'anonymous',
-          timestamp: new Date().toISOString()
-        });
-      } catch (err) {
-        // Log failure should not necessarily block action unless strict
-      }
-    }
+    // 7. Append an entry to the hash-chained audit log. Values are recorded as digests and the
+    // changed field names, so the log proves what changed without copying object content into it.
+    const changedFields = [...new Set([...Object.keys(instance), ...Object.keys(updatedInstance)])]
+      .filter((k) => canonical(instance[k] ?? null) !== canonical(updatedInstance[k] ?? null))
+      .sort();
+    const auditPromise = this._record({
+      type: 'ONTOLOGY_ACTION',
+      action: actionName,
+      targetType: actionDef.targetObjectType,
+      primaryKey: updatedInstance[typeDef.primaryKey],
+      userId,
+      params: Object.keys(params).sort(),
+      paramsDigest: digest(params),
+      changedFields,
+      beforeDigest: digest(instance),
+      afterDigest: digest(updatedInstance)
+    });
 
-    return {
+    const result = {
       dryRun: false,
       action: actionName,
       success: true,
       instance: updatedInstance
     };
+    if (auditPromise) result.audit = auditPromise;
+    return result;
   }
 }
 
