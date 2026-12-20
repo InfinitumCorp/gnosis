@@ -107,10 +107,30 @@ class OntologyRegistry {
       throw new Error(`Metric ${def.name} requires a canonicalComputation string`);
     }
 
+    let aggregation = null;
+    if (def.aggregation !== undefined) {
+      const a = def.aggregation;
+      const fns = ['count', 'sum', 'avg', 'min', 'max', 'ratio'];
+      if (!a || typeof a !== 'object' || !fns.includes(a.fn)) {
+        throw new Error(`Metric ${def.name} aggregation.fn must be one of ${fns.join(', ')}`);
+      }
+      const props = this.objectTypes.get(def.targetObjectType).properties;
+      if (['sum', 'avg', 'min', 'max'].includes(a.fn)) {
+        if (!a.property || props[a.property] !== 'number') {
+          throw new Error(`Metric ${def.name} aggregation ${a.fn} needs a number property of ${def.targetObjectType}`);
+        }
+      }
+      if (a.fn === 'ratio' && (!a.where || typeof a.where !== 'object' || Array.isArray(a.where))) {
+        throw new Error(`Metric ${def.name} aggregation ratio needs a where object`);
+      }
+      aggregation = JSON.parse(JSON.stringify({ fn: a.fn, property: a.property, where: a.where }));
+    }
+
     const record = {
       name: def.name.trim(),
       targetObjectType: def.targetObjectType,
       canonicalComputation: def.canonicalComputation,
+      aggregation,
       unit: def.unit || '',
       metadata: { ...(def.metadata || {}) },
       updatedAt: new Date().toISOString()
