@@ -37,6 +37,8 @@ function defineTypes(registry) {
       id: 'string', text: 'string', status: 'string', contradicts: 'array',
       sourceCount: 'number', verifiedBy: 'string', verifiedAt: 'string', flagReason: 'string'
     },
+    // verifiedBy is the reviewer's account id: only reviewers and admins may read it.
+    columnPolicies: { verifiedBy: { roles: ['reviewer', 'admin'] } },
     metadata: tag('knowledge', { description: 'A checkable statement', derived: DERIVED.Claim, statuses: CLAIM_STATUSES })
   });
   registry.registerObjectType({
