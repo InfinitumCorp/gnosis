@@ -9,3 +9,8 @@ node_modules/
 .vercel
 .env*
 !.env.example
+
+# runtime data (never commit)
+gnosis-ontology.json
+gnosis-ontology.json.*.tmp
+gnosis-audit.jsonl
