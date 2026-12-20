@@ -1,0 +1,85 @@
+/**
+ * @fileoverview Lineage and Provenance Graph for Databricks-style Ontology in Gnosis.
+ * Tracks object-level and field/column-level lineage edges, audit timestamps, and impact analysis.
+ */
+
+class OntologyLineage {
+  /**
+   * @param {Object} [registry] - OntologyRegistry instance
+   */
+  constructor(registry = null) {
+    this.registry = registry;
+    this.edges = []; // Array of lineage edge objects
+  }
+
+  /**
+   * Add a lineage edge.
+   * @param {Object} edge
+   * @param {string} edge.source - Upstream source (e.g. "Source:crt.sh" or "Document:doc-1")
+   * @param {string} edge.target - Downstream target (e.g. "Claim:claim-1" or "Metric:citation_coverage")
+   * @param {string} [edge.transformation="direct"] - Transformation description
+   * @param {Array<string>} [edge.fields=[]] - Specific field/column names involved
+   * @param {Object} [edge.metadata={}]
+   */
+  addEdge(edge) {
+    if (!edge || typeof edge.source !== 'string' || !edge.source.trim()) {
+      throw new Error('Lineage edge must have a valid non-empty source');
+    }
+    if (!edge.target || typeof edge.target !== 'string' || !edge.target.trim()) {
+      throw new Error('Lineage edge must have a valid non-empty target');
+    }
+
+    const record = {
+      source: edge.source.trim(),
+      target: edge.target.trim(),
+      transformation: edge.transformation || 'direct',
+      fields: Array.isArray(edge.fields) ? [...edge.fields] : [],
+      metadata: { ...(edge.metadata || {}) },
+      timestamp: new Date().toISOString()
+    };
+
+    this.edges.push(record);
+    return record;
+  }
+
+  /**
+   * Get all upstream sources for a given node (what feeds into this node).
+   * @param {string} nodeName 
+   * @returns {Array<Object>}
+   */
+  getUpstream(nodeName) {
+    if (!nodeName) return [];
+    return this.edges.filter(e => e.target === nodeName);
+  }
+
+  /**
+   * Impact analysis: given an object/field, list everything downstream that depends on it.
+   * Recursively traverses downstream edges.
+   * @param {string} startNode 
+   * @returns {Array<Object>} List of affected downstream edges and nodes
+   */
+  getImpact(startNode) {
+    if (!startNode) return [];
+    const visited = new Set();
+    const queue = [startNode];
+    const impactedEdges = [];
+
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (visited.has(current)) continue;
+      visited.add(current);
+
+      const downstream = this.edges.filter(e => e.source === current);
+      for (const edge of downstream) {
+        impactedEdges.push(edge);
+        if (!visited.has(edge.target)) {
+          queue.push(edge.target);
+        }
+      }
+    }
+
+    return impactedEdges;
+  }
+}
+
+export { OntologyLineage };
