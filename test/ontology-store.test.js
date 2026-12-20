@@ -1,0 +1,179 @@
+import test from 'node:test';
+import assert from 'node:assert';
+import { mkdtemp, readFile, writeFile, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { OntologyRegistry } from '../src/ontology/registry.js';
+import { OntologyStore } from '../src/ontology/store.js';
+
+function fixture() {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({ name: 'Document', primaryKey: 'id', properties: { id: 'string', title: 'string' } });
+  reg.registerObjectType({ name: 'Concept', primaryKey: 'id', properties: { id: 'string', label: 'string' } });
+  reg.registerObjectType({ name: 'Source', primaryKey: 'id', properties: { id: 'string', url: 'string' } });
+  reg.registerObjectType({
+    name: 'Claim', primaryKey: 'id',
+    properties: { id: 'string', text: 'string', verified: 'boolean', confidence: 'number', topic: 'string', tags: 'array' }
+  });
+  reg.registerLinkType({ name: 'supported_by', sourceType: 'Claim', targetType: 'Source', cardinality: 'many-to-many' });
+  reg.registerLinkType({ name: 'defines', sourceType: 'Document', targetType: 'Concept', cardinality: 'one-to-many' });
+  reg.registerLinkType({ name: 'related_to', sourceType: 'Concept', targetType: 'Concept' });
+  reg.registerLinkType({ name: 'primary_source', sourceType: 'Claim', targetType: 'Source', cardinality: 'many-to-one' });
+  reg.registerMetric({
+    name: 'verified_share', targetObjectType: 'Claim', canonicalComputation: 'verified claims / all claims',
+    aggregation: { fn: 'ratio', where: { verified: true } }
+  });
+  reg.registerMetric({
+    name: 'avg_confidence', targetObjectType: 'Claim', canonicalComputation: 'mean(confidence)',
+    aggregation: { fn: 'avg', property: 'confidence' }
+  });
+  reg.registerMetric({ name: 'described_only', targetObjectType: 'Claim', canonicalComputation: 'prose only' });
+  const store = new OntologyStore(reg);
+  store.upsertObject('Claim', { id: 'c1', text: 'TLS 1.0 disabled', verified: true, confidence: 0.9, topic: 'tls', tags: ['web'] });
+  store.upsertObject('Claim', { id: 'c2', text: 'DMARC is p=reject', verified: false, confidence: 0.5, topic: 'mail' });
+  store.upsertObject('Claim', { id: 'c3', text: 'SPF has 3 lookups', verified: true, confidence: 0.7, topic: 'mail' });
+  store.upsertObject('Source', { id: 's1', url: 'https://crt.sh' });
+  store.upsertObject('Source', { id: 's2', url: 'dns:example.com' });
+  store.upsertObject('Document', { id: 'd1', title: 'Mail guide' });
+  store.upsertObject('Concept', { id: 'k1', label: 'SPF' });
+  store.upsertObject('Concept', { id: 'k2', label: 'DMARC' });
+  store.upsertObject('Concept', { id: 'k3', label: 'DKIM' });
+  return { reg, store };
+}
+
+test('OntologyStore: writes are validated against the registry', () => {
+  const { reg, store } = fixture();
+  assert.throws(() => store.upsertObject('Nope', { id: 'x' }), /Unknown object type/);
+  assert.throws(() => store.upsertObject('Claim', { id: 'c9', confidence: 'high' }), /expected number/);
+  assert.throws(() => store.upsertObject('Claim', { id: 'c9', secret: 1 }), /unknown properties secret/);
+  reg.registerObjectType({ name: 'Concept', primaryKey: 'id', properties: { id: 'string', label: 'string' }, deprecated: true });
+  assert.throws(() => store.upsertObject('Concept', { id: 'k9' }), /deprecated/);
+  // stored copies are isolated from the caller
+  const got = store.getObject('Claim', 'c1');
+  got.text = 'changed';
+  assert.strictEqual(store.getObject('Claim', 'c1').text, 'TLS 1.0 disabled');
+});
+
+test('OntologyStore: links enforce endpoint types, existence, duplicates and cardinality', () => {
+  const { store } = fixture();
+  store.addLink('supported_by', 'c1', 's1');
+  store.addLink('supported_by', 'c1', 's2');
+  store.addLink('supported_by', 'c2', 's1'); // many-to-many ok
+  assert.throws(() => store.addLink('supported_by', 'c1', 's1'), /already exists/);
+  assert.throws(() => store.addLink('supported_by', 'c1', 'missing'), /does not exist/);
+  assert.throws(() => store.addLink('supported_by', 's1', 'c1'), /does not exist/); // wrong direction/types
+  assert.throws(() => store.addLink('nope', 'c1', 's1'), /Unknown link type/);
+
+  // one-to-many: a concept is defined by at most one document
+  store.upsertObject('Document', { id: 'd2', title: 'Other' });
+  store.addLink('defines', 'd1', 'k1');
+  store.addLink('defines', 'd1', 'k2');
+  assert.throws(() => store.addLink('defines', 'd2', 'k1'), /Cardinality one-to-many violated/);
+
+  // many-to-one: a claim has at most one primary source
+  store.addLink('primary_source', 'c1', 's1');
+  store.addLink('primary_source', 'c2', 's1');
+  assert.throws(() => store.addLink('primary_source', 'c1', 's2'), /Cardinality many-to-one violated/);
+
+  // deleting an object removes its links
+  assert.strictEqual(store.deleteObject('Source', 's1'), true);
+  assert.deepStrictEqual(store.neighbours('Claim', 'c1').map((n) => n.id), ['s2']);
+  assert.strictEqual(store.deleteObject('Source', 's1'), false);
+});
+
+test('OntologyStore: filtered search with operators, ordering and paging', () => {
+  const { store } = fixture();
+  assert.deepStrictEqual(store.search('Claim', { where: { topic: 'mail' }, orderBy: 'id' }).items.map((c) => c.id), ['c2', 'c3']);
+  assert.deepStrictEqual(store.search('Claim', { where: { confidence: { gte: 0.7 } }, orderBy: '-confidence' }).items.map((c) => c.id), ['c1', 'c3']);
+  assert.deepStrictEqual(store.search('Claim', { where: { text: { contains: 'dmarc' } } }).items.map((c) => c.id), ['c2']);
+  assert.deepStrictEqual(store.search('Claim', { where: { tags: { contains: 'web' } } }).items.map((c) => c.id), ['c1']);
+  assert.deepStrictEqual(store.search('Claim', { where: { id: { in: ['c1', 'c3'] }, verified: true }, orderBy: 'id' }).items.map((c) => c.id), ['c1', 'c3']);
+  assert.deepStrictEqual(store.search('Claim', { where: { tags: { exists: false } }, orderBy: 'id' }).items.map((c) => c.id), ['c2', 'c3']);
+  const page = store.search('Claim', { orderBy: 'id', limit: 1, offset: 1 });
+  assert.strictEqual(page.total, 3);
+  assert.deepStrictEqual(page.items.map((c) => c.id), ['c2']);
+  assert.throws(() => store.search('Claim', { where: { nope: 1 } }), /Unknown property/);
+  assert.throws(() => store.search('Claim', { where: { confidence: { like: 1 } } }), /Unknown filter operator/);
+});
+
+test('OntologyStore: neighbours and depth-limited multi-hop paths', () => {
+  const { store } = fixture();
+  store.addLink('related_to', 'k1', 'k2');
+  store.addLink('related_to', 'k2', 'k3');
+  store.addLink('defines', 'd1', 'k1');
+
+  const outOfK2 = store.neighbours('Concept', 'k2', { direction: 'out' });
+  assert.deepStrictEqual(outOfK2.map((n) => [n.type, n.id, n.direction]), [['Concept', 'k3', 'out']]);
+  const allOfK1 = store.neighbours('Concept', 'k1').map((n) => `${n.linkType}:${n.id}`).sort();
+  assert.deepStrictEqual(allOfK1, ['defines:d1', 'related_to:k2']);
+  assert.strictEqual(store.neighbours('Concept', 'k1', { linkType: 'defines' })[0].object.title, 'Mail guide');
+
+  const p = store.paths('Document', 'd1', 'Concept', 'k3', { maxDepth: 3 });
+  assert.strictEqual(p.length, 1);
+  assert.deepStrictEqual(p[0].nodes, ['Document:d1', 'Concept:k1', 'Concept:k2', 'Concept:k3']);
+  assert.strictEqual(p[0].length, 3);
+  assert.deepStrictEqual(store.paths('Document', 'd1', 'Concept', 'k3', { maxDepth: 2 }), []);
+  assert.deepStrictEqual(store.paths('Document', 'd1', 'Concept', 'k3', { linkTypes: ['defines'] }), []);
+  // cycle does not loop forever; shortest path first
+  store.addLink('related_to', 'k3', 'k1');
+  const cyc = store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: 6 });
+  assert.deepStrictEqual(cyc.map((x) => x.length), [1, 2]);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'zz'), /does not exist/);
+});
+
+test('OntologyStore: group-by aggregation over governed metrics only', () => {
+  const { reg, store } = fixture();
+  const byTopic = store.aggregate('verified_share', { groupBy: ['topic'] });
+  assert.deepStrictEqual(byTopic, [
+    { group: { topic: 'mail' }, value: 0.5, count: 2 },
+    { group: { topic: 'tls' }, value: 1, count: 1 }
+  ]);
+  const overall = store.aggregate('avg_confidence');
+  assert.strictEqual(overall.length, 1);
+  assert.ok(Math.abs(overall[0].value - 0.7) < 1e-9);
+  assert.strictEqual(overall[0].count, 3);
+  const filtered = store.aggregate('avg_confidence', { where: { verified: true } });
+  assert.ok(Math.abs(filtered[0].value - 0.8) < 1e-9);
+  assert.throws(() => store.aggregate('described_only'), /no declared aggregation/);
+  assert.throws(() => store.aggregate('nope'), /Unknown metric/);
+  assert.throws(() => store.aggregate('avg_confidence', { groupBy: ['nope'] }), /Unknown group-by/);
+  assert.throws(() => reg.registerMetric({
+    name: 'bad', targetObjectType: 'Claim', canonicalComputation: 'x', aggregation: { fn: 'avg', property: 'text' }
+  }), /needs a number property/);
+  assert.throws(() => reg.registerMetric({
+    name: 'bad2', targetObjectType: 'Claim', canonicalComputation: 'x', aggregation: { fn: 'median' }
+  }), /aggregation.fn must be one of/);
+});
+
+test('OntologyStore: persistence round-trip through a JSON file', async () => {
+  const { reg, store } = fixture();
+  store.addLink('supported_by', 'c1', 's1');
+  store.addLink('related_to', 'k1', 'k2');
+  const dir = await mkdtemp(join(tmpdir(), 'gnosis-onto-'));
+  const file = join(dir, 'ontology.json');
+  await store.save(file);
+  assert.strictEqual((await stat(file)).mode & 0o777, 0o600);
+
+  const loaded = await new OntologyStore(reg).load(file);
+  assert.deepStrictEqual(loaded.toJSON(), store.toJSON());
+  assert.deepStrictEqual(loaded.neighbours('Claim', 'c1').map((n) => n.id), ['s1']);
+  assert.strictEqual(loaded.search('Claim', { where: { verified: true } }).total, 2);
+
+  // missing file leaves an empty store
+  const empty = await new OntologyStore(reg).load(join(dir, 'absent.json'));
+  assert.strictEqual(empty.search('Claim').total, 0);
+
+  // a tampered snapshot is rejected and leaves the store untouched
+  const data = JSON.parse(await readFile(file, 'utf8'));
+  data.objects.Claim[0].confidence = 'very';
+  await writeFile(file, JSON.stringify(data));
+  const target = new OntologyStore(reg);
+  target.upsertObject('Source', { id: 'keep', url: 'x' });
+  await assert.rejects(target.load(file), /expected number/);
+  assert.ok(target.getObject('Source', 'keep'));
+
+  const bad = JSON.parse(JSON.stringify(store.toJSON()));
+  bad.links.push({ id: 'x', linkType: 'supported_by', source: 'Source:s1', target: 'Claim:c1' });
+  assert.throws(() => new OntologyStore(reg).loadJSON(bad), /endpoints do not match/);
+  assert.throws(() => new OntologyStore(reg).loadJSON({ format: 'other' }), /Unsupported/);
+});
