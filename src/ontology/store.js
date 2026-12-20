@@ -69,7 +69,7 @@ class OntologyStore {
 
   _rejectUnknownProps(type, instance) {
     const def = this.registry.objectTypes.get(type);
-    const unknown = Object.keys(instance).filter((p) => p !== def.primaryKey && !(p in def.properties));
+    const unknown = Object.keys(instance).filter((p) => p !== def.primaryKey && !Object.hasOwn(def.properties, p));
     if (unknown.length) throw new Error(`Validation failed for ${type}: unknown properties ${unknown.join(', ')}`);
   }
 
@@ -165,7 +165,7 @@ class OntologyStore {
     if (where) {
       const def = this.registry.objectTypes.get(type);
       for (const prop of Object.keys(where)) {
-        if (prop !== def.primaryKey && !(prop in def.properties)) throw new Error(`Unknown property '${prop}' on ${type}`);
+        if (prop !== def.primaryKey && !Object.hasOwn(def.properties, prop)) throw new Error(`Unknown property '${prop}' on ${type}`);
       }
     }
     let items = [...(this.objects.get(type)?.values() || [])].filter((o) => matches(o, where));
@@ -260,11 +260,11 @@ class OntologyStore {
     const groupProps = Array.isArray(groupBy) ? groupBy : [groupBy];
     const def = this.registry.objectTypes.get(m.targetObjectType);
     for (const g of groupProps) {
-      if (g !== def.primaryKey && !(g in def.properties)) throw new Error(`Unknown group-by property '${g}' on ${def.name}`);
+      if (g !== def.primaryKey && !Object.hasOwn(def.properties, g)) throw new Error(`Unknown group-by property '${g}' on ${def.name}`);
     }
     if (where) {
       for (const prop of Object.keys(where)) {
-        if (prop !== def.primaryKey && !(prop in def.properties)) throw new Error(`Unknown property '${prop}' on ${def.name}`);
+        if (prop !== def.primaryKey && !Object.hasOwn(def.properties, prop)) throw new Error(`Unknown property '${prop}' on ${def.name}`);
       }
     }
     const all = [...(this.objects.get(m.targetObjectType)?.values() || [])].filter((o) => matches(o, where));

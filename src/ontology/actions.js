@@ -48,6 +48,15 @@ class OntologyActions {
     return p;
   }
 
+  /**
+   * Append one event to the audit ledger and wait for it (used for direct ontology writes that are not
+   * action types). Resolves to the written entry, or null when no ledger is configured; throws on failure.
+   */
+  async record(event) {
+    const p = this._record(event);
+    return p ? p : null;
+  }
+
   /** Wait for every audit write issued so far; throws the first audit failure, if any. */
   async flush() {
     await Promise.allSettled([...this._pending]);

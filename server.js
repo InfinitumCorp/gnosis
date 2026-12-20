@@ -12,9 +12,17 @@ import { badgeSvg } from './src/badge.js';
 import { currentEdition, inScope, publicConfig } from './src/edition.js';
 import { whoIs } from './src/auth.js';
 import { audit } from './src/audit.js';
+import { createOntologyService, parseRoleMap, readJsonBody } from './src/ontology/api.js';
 
 const EDITION = currentEdition();
 const AUDIT_FILE = process.env.GNOSIS_AUDIT_FILE || 'gnosis-audit.jsonl';
+// The Gnosis ontology (docs/ONTOLOGY.md): persisted to GNOSIS_ONTOLOGY_FILE, actions and writes audited in the
+// hash-chained audit log. GNOSIS_ONTOLOGY_ROLES maps Cumulus://ID subjects to roles ("sub:reviewer|editor,sub2:admin").
+const ONTOLOGY = createOntologyService({
+  file: process.env.GNOSIS_ONTOLOGY_FILE || 'gnosis-ontology.json',
+  auditLedger: AUDIT_FILE,
+  roles: parseRoleMap(process.env.GNOSIS_ONTOLOGY_ROLES),
+});
 
 const ROOT = fileURLToPath(new URL('./public/', import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -260,6 +268,10 @@ export async function handle(req, res) {
   // An absolute-form target like "http://[bad" makes URL() throw; unhandled, that would crash the process.
   try { url = new URL(req.url, 'http://local'); } catch { return send(res, 400, { error: 'Bad request' }); }
   const p = url.pathname;
+  if (p === '/api/ontology/call') {
+    if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' }, { allow: 'POST' });
+    return ontologyCall(req, res);
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' }, { allow: 'GET, HEAD' });
   // A HEAD scan would run the whole minute-long scan and use up a rate-limit slot just to drop the body.
   if (req.method === 'HEAD' && (p === '/api/scan' || p === '/api/seal')) return send(res, 405, { error: 'Method not allowed' }, { allow: 'GET' });
@@ -268,6 +280,10 @@ export async function handle(req, res) {
     if (p === '/api/health') return send(res, 200, { ok: true, product: '{GNOSIS}', edition: EDITION.id, sealKey: sealKeys().kid, devSealKey: sealKeys().dev });
 
     if (p === '/api/config') return send(res, 200, publicConfig(EDITION));
+
+    // Schema only (types, links, metrics, actions, tool descriptors); no ontology data.
+    if (p === '/api/ontology') return send(res, 200, await ONTOLOGY.describe());
+    if (p === '/api/ontology/tools') return send(res, 200, { tools: await ONTOLOGY.tools() });
 
     if (p === '/api/scan') {
       if (crossSiteSubrequest(req.headers)) return send(res, 403, { error: 'Scans cannot be started from another website. Open {GNOSIS} and run the scan there.' });
@@ -341,6 +357,22 @@ export async function handle(req, res) {
     return serveStatic(res, p);
   } catch (e) {
     return send(res, e.status || 500, { error: e.status ? e.message : 'The scan failed unexpectedly. Try again.' }, e.retryAfter ? { 'retry-after': String(e.retryAfter) } : {});
+  }
+}
+
+// POST /api/ontology/call {"tool": name, "arguments": {...}}: the agent surface. Signed-in callers only; a
+// JSON body (which a cross-site form cannot send without a CORS preflight) and no cross-site subrequests.
+async function ontologyCall(req, res) {
+  try {
+    if (crossSiteSubrequest(req.headers)) return send(res, 403, { error: 'The ontology cannot be called from another website.' });
+    const who = await whoIs(req, { bucket: rateKey(clientIp(req)) });
+    if (!who) return send(res, 401, { error: 'Sign in with your Cumulus://ID to use the ontology.' });
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.tool !== 'string') return send(res, 400, { error: 'Send { "tool": name, "arguments": { ... } }.' });
+    const result = await ONTOLOGY.call(body.tool, body.arguments ?? {}, who);
+    return send(res, 200, { tool: body.tool, result });
+  } catch (e) {
+    return send(res, e.status || 500, { error: e.status ? e.message : 'The ontology request failed unexpectedly.' }, e.retryAfter ? { 'retry-after': String(e.retryAfter) } : {});
   }
 }
 
