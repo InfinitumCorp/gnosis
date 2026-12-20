@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert';
+import { OntologyRegistry } from '../src/ontology/registry.js';
+import { OntologyLineage } from '../src/ontology/lineage.js';
+
+test('OntologyLineage: records edges and performs impact analysis', () => {
+  const registry = new OntologyRegistry();
+  registry.registerObjectType({ name: 'Source', primaryKey: 'id', properties: { id: 'string', url: 'string' } });
+  registry.registerObjectType({ name: 'Document', primaryKey: 'id', properties: { id: 'string', title: 'string' } });
+  registry.registerObjectType({ name: 'Claim', primaryKey: 'id', properties: { id: 'string', text: 'string' } });
+
+  const lineage = new OntologyLineage(registry);
+
+  lineage.addEdge({
+    source: 'Source:crt.sh',
+    target: 'Document:doc-1',
+    transformation: 'fetch_certificates',
+    fields: ['url', 'title']
+  });
+
+  lineage.addEdge({
+    source: 'Document:doc-1',
+    target: 'Claim:claim-1',
+    transformation: 'nlp_extraction',
+    fields: ['text']
+  });
+
+  lineage.addEdge({
+    source: 'Claim:claim-1',
+    target: 'Metric:citation_coverage',
+    transformation: 'aggregation'
+  });
+
+  const upstream = lineage.getUpstream('Claim:claim-1');
+  assert.strictEqual(upstream.length, 1);
+  assert.strictEqual(upstream[0].source, 'Document:doc-1');
+
+  const impact = lineage.getImpact('Source:crt.sh');
+  assert.strictEqual(impact.length, 3);
+  assert.strictEqual(impact[0].target, 'Document:doc-1');
+  assert.strictEqual(impact[1].target, 'Claim:claim-1');
+  assert.strictEqual(impact[2].target, 'Metric:citation_coverage');
+});
