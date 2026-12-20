@@ -11,10 +11,15 @@
  * (upsert, link) need the editor or admin role and are audited; governed actions keep their own
  * role/attribute policies, pre-conditions, dry-run and hash-chained audit entries. Every change is
  * persisted to the ontology file before the call returns.
+ *
+ * Column-level read policies (object type columnPolicies) are applied to every result: restricted
+ * properties are removed for callers without a permitted role, and filtering, sorting, grouping or
+ * aggregating on a restricted property is refused with 403 (it would reveal the hidden value).
  */
 import { createHash } from 'node:crypto';
 import { GnosisOntology } from './gnosis.js';
 import { canonical } from '../seal.js';
+import { maskObject, assertReadable, referencedColumns, metricColumns } from './policy.js';
 
 export const MAX_ONTOLOGY_BODY = 64 * 1024;
 const WRITE_ROLES = ['editor', 'admin'];
@@ -109,22 +114,42 @@ export async function callOntologyTool(onto, name, args = {}, context = {}) {
   checkArgs(desc, args);
   const roles = Array.isArray(user.roles) ? user.roles : [];
   const s = onto.store;
+  const reg = onto.registry;
+  const mask = (type, obj) => maskObject(reg, type, obj, roles);
+  const maskAction = (r) => {
+    const t = r.target?.type;
+    if (r.dryRun) return { ...r, before: mask(t, r.before), after: mask(t, r.after) };
+    return { ...r, object: mask(t, r.object) };
+  };
   try {
     switch (name) {
       case 'ontology_describe': return { result: onto.describe(), changed: false };
       case 'ontology_get': {
         const o = s.getObject(args.type, args.id);
         if (!o) throw fail(404, `${args.type} ${args.id} does not exist`);
-        return { result: o, changed: false };
+        return { result: mask(args.type, o), changed: false };
       }
-      case 'ontology_search': return { result: s.search(args.type, args), changed: false };
-      case 'ontology_neighbours': return { result: s.neighbours(args.type, args.id, args), changed: false };
+      case 'ontology_search': {
+        if (reg.objectTypes.has(args.type)) assertReadable(reg, args.type, referencedColumns(args), roles);
+        const r = s.search(args.type, args);
+        return { result: { ...r, items: r.items.map((o) => mask(args.type, o)) }, changed: false };
+      }
+      case 'ontology_neighbours': {
+        const r = s.neighbours(args.type, args.id, args);
+        return { result: r.map((n) => ({ ...n, object: mask(n.type, n.object) })), changed: false };
+      }
       case 'ontology_paths': return { result: s.paths(args.fromType, args.fromId, args.toType, args.toId, args), changed: false };
-      case 'ontology_aggregate': return { result: s.aggregate(args.metric, args), changed: false };
+      case 'ontology_aggregate': {
+        const m = reg.metricDefinitions.get(args.metric);
+        if (m && reg.objectTypes.has(m.targetObjectType)) {
+          assertReadable(reg, m.targetObjectType, [...metricColumns(m), ...referencedColumns({ where: args.where, groupBy: args.groupBy })], roles);
+        }
+        return { result: s.aggregate(args.metric, args), changed: false };
+      }
       case 'ontology_lineage': return { result: { node: args.node, upstream: onto.lineage.getUpstream(args.node), impact: onto.lineage.getImpact(args.node) }, changed: false };
       case 'ontology_action': {
         const r = await onto.runAction(args.action, args.id, args.params || {}, { user: { id: user.id, roles }, dryRun: args.dryRun === true });
-        return { result: r, changed: !r.dryRun };
+        return { result: maskAction(r), changed: !r.dryRun };
       }
       case 'ontology_upsert':
       case 'ontology_link': {
@@ -138,7 +163,7 @@ export async function callOntologyTool(onto, name, args = {}, context = {}) {
           const before = s.getObject(args.type, args.object[pk]);
           const obj = onto.upsert(args.type, args.object);
           await onto.actions.record({ type: 'ONTOLOGY_WRITE', tool: name, targetType: args.type, primaryKey: obj[pk], userId: user.id, created: !before, beforeDigest: digest(before), afterDigest: digest(obj) });
-          return { result: obj, changed: true };
+          return { result: mask(args.type, obj), changed: true };
         }
         const link = onto.link(args.linkType, args.sourceId, args.targetId);
         await onto.actions.record({ type: 'ONTOLOGY_LINK', tool: name, linkType: args.linkType, sourceId: args.sourceId, targetId: args.targetId, userId: user.id });

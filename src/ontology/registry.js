@@ -19,6 +19,7 @@ class OntologyRegistry {
    * @param {number} [def.version=1] - Schema version
    * @param {Object} [def.metadata={}] - Tags and metadata
    * @param {boolean} [def.deprecated=false] - Deprecation flag
+   * @param {Object} [def.columnPolicies] - Column-level read policies: { property: { roles: [...] } }
    */
   registerObjectType(def) {
     if (!def || typeof def.name !== 'string' || !def.name.trim()) {
@@ -31,6 +32,22 @@ class OntologyRegistry {
       throw new Error(`Object type ${def.name} must specify a properties object`);
     }
 
+    const columnPolicies = {};
+    if (def.columnPolicies !== undefined) {
+      if (!def.columnPolicies || typeof def.columnPolicies !== 'object' || Array.isArray(def.columnPolicies)) {
+        throw new Error(`Object type ${def.name}: columnPolicies must be an object`);
+      }
+      for (const [prop, p] of Object.entries(def.columnPolicies)) {
+        if (!Object.hasOwn(def.properties, prop)) throw new Error(`Object type ${def.name}: column policy for unknown property '${prop}'`);
+        if (prop === def.primaryKey) throw new Error(`Object type ${def.name}: the primary key '${prop}' cannot be restricted`);
+        const roles = p && Array.isArray(p.roles) ? p.roles : null;
+        if (!roles || !roles.length || !roles.every((r) => typeof r === 'string' && r.trim())) {
+          throw new Error(`Object type ${def.name}: column policy for '${prop}' needs a non-empty roles array`);
+        }
+        columnPolicies[prop] = { roles: [...new Set(roles.map((r) => r.trim()))] };
+      }
+    }
+
     const existing = this.objectTypes.get(def.name);
     const version = existing ? existing.version + 1 : (def.version || 1);
 
@@ -41,6 +58,7 @@ class OntologyRegistry {
       version,
       metadata: { ...(def.metadata || {}) },
       deprecated: !!def.deprecated,
+      columnPolicies,
       updatedAt: new Date().toISOString()
     };
 

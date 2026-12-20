@@ -20,7 +20,8 @@ Code lives in `src/ontology/`:
 ### Object types
 
 An object type has a `name`, a `primaryKey`, typed `properties` (`string`, `number`, `boolean`,
-`object`, `array`), a schema `version`, `metadata` (tags, description) and a `deprecated` flag.
+`object`, `array`), a schema `version`, `metadata` (tags, description), optional `columnPolicies`
+(column-level read policies, see section 3) and a `deprecated` flag. Writes to a deprecated type are refused.
 Registering a type again with the same name bumps its version (`v1 -> v2`); every saved snapshot
 records the schema version of each type it was written under. Writes are validated against the schema: the primary key
 must be present, property types must match, and properties the type does not declare are rejected
@@ -115,6 +116,23 @@ If the audit entry cannot be written, the call fails; a change is never kept wit
 Direct writes through the agent surface (`ontology_upsert`, `ontology_link`) need the `editor` or
 `admin` role; denied attempts are audited too.
 
+### Column-level read policies
+
+An object type can restrict individual properties to some roles:
+`columnPolicies: { verifiedBy: { roles: ['reviewer', 'admin'] } }`. The registry rejects policies on
+unknown properties, on the primary key, or with an empty role list. `src/ontology/policy.js`
+applies them on the agent/API surface:
+
+- **Masking**: callers without a listed role never see the property in `ontology_get`,
+  `ontology_search` items, `ontology_neighbours` objects, `ontology_upsert` results or action
+  results (`before`/`after` of dry runs, `object` of committed runs). Stored data is not changed.
+- **No inference**: filtering (`where`), sorting (`orderBy`) or grouping (`groupBy`) on a hidden
+  property, or aggregating a metric whose canonical computation reads one, is refused with 403
+  (`Policy denied: column <Type>.<property> ...`).
+- `ontology_describe` shows each type's `columnPolicies`, so agents can tell why a property is missing.
+
+Gnosis restricts `Claim.verifiedBy` (the reviewer's account id) to `reviewer` and `admin`.
+
 ### Audit log
 
 Actions and direct writes are appended to the repository's existing append-only, hash-chained audit
@@ -199,6 +217,7 @@ All Gnosis definitions are in `src/ontology/gnosis.js`:
   `aggregation` (for the engine). Add lineage edges from its inputs to `Metric:<name>` and on to its consumers.
 - **New action**: `actions.registerActionType(...)` in `defineActions` with parameters, a policy, a
   pre-condition and a handler. Return link side effects from the map at the end of `defineActions`.
+- **Restricting a property**: add `columnPolicies: { <property>: { roles: [...] } }` to its type.
 - **Changing a type**: re-register it; the version is bumped. Existing data is re-validated on load,
   so add new properties rather than changing the type of existing ones.
 

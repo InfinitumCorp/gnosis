@@ -122,10 +122,14 @@ test('the service persists every change and audits it in the hash chain', async 
     await svc.call('ontology_action', { action: 'verify_claim', id: 'c1', params: { verdict: 'supported' } }, { sub: 'rev' });
 
     const again = createOntologyService({ file, auditLedger: auditFile, roles });
-    const c1 = await again.call('ontology_get', { type: 'Claim', id: 'c1' }, { sub: 'anyone' });
+    // verifiedBy is column-restricted to reviewers/admins, so read the round-trip back as the reviewer.
+    const c1 = await again.call('ontology_get', { type: 'Claim', id: 'c1' }, { sub: 'rev' });
     assert.equal(c1.status, 'supported');
     assert.equal(c1.sourceCount, 1);
     assert.equal(c1.verifiedBy, 'rev');
+    const asViewer = await again.call('ontology_get', { type: 'Claim', id: 'c1' }, { sub: 'anyone' });
+    assert.equal(asViewer.status, 'supported');
+    assert.equal(Object.hasOwn(asViewer, 'verifiedBy'), false);
 
     const v = await verifyAudit(auditFile);
     assert.equal(v.ok, true);
