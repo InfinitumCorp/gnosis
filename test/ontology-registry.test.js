@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert';
+import { OntologyRegistry } from '../src/ontology/registry.js';
+
+test('OntologyRegistry: registers object types with validation and version bumps', () => {
+  const reg = new OntologyRegistry();
+
+  const docType = reg.registerObjectType({
+    name: 'Document',
+    primaryKey: 'id',
+    properties: { id: 'string', title: 'string', wordCount: 'number' },
+    metadata: { domain: 'knowledge' }
+  });
+
+  assert.strictEqual(docType.name, 'Document');
+  assert.strictEqual(docType.version, 1);
+  assert.strictEqual(docType.primaryKey, 'id');
+
+  // Update same type bumps version
+  const docTypeV2 = reg.registerObjectType({
+    name: 'Document',
+    primaryKey: 'id',
+    properties: { id: 'string', title: 'string', wordCount: 'number', tags: 'array' }
+  });
+
+  assert.strictEqual(docTypeV2.version, 2);
+  assert.deepStrictEqual(docTypeV2.properties.tags, 'array');
+
+  // Validation of instances
+  assert.strictEqual(reg.validateObjectInstance('Document', { id: 'doc-1', title: 'Test Doc', wordCount: 100 }), true);
+
+  // Missing primary key throws
+  assert.throws(() => {
+    reg.validateObjectInstance('Document', { title: 'No ID' });
+  }, /Missing primary key/);
+
+  // Wrong property type throws
+  assert.throws(() => {
+    reg.validateObjectInstance('Document', { id: 'doc-2', wordCount: 'not-a-number' });
+  }, /expected number/);
+});
+
+test('OntologyRegistry: registers link types with cardinality and source/target checks', () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({ name: 'Claim', primaryKey: 'id', properties: { id: 'string' } });
+  reg.registerObjectType({ name: 'Source', primaryKey: 'id', properties: { id: 'string' } });
+
+  assert.throws(() => {
+    reg.registerLinkType({ name: 'unsupported', sourceType: 'Claim', targetType: 'NonExistent' });
+  }, /requires a registered targetType/);
+
+  const link = reg.registerLinkType({
+    name: 'supported_by',
+    sourceType: 'Claim',
+    targetType: 'Source',
+    cardinality: 'many-to-one'
+  });
+
+  assert.strictEqual(link.name, 'supported_by');
+  assert.strictEqual(link.cardinality, 'many-to-one');
+});
+
+test('OntologyRegistry: registers metrics with canonical computations', () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({ name: 'Answer', primaryKey: 'id', properties: { id: 'string' } });
+
+  assert.throws(() => {
+    reg.registerMetric({ name: 'confidence', targetObjectType: 'Missing', canonicalComputation: 'avg' });
+  }, /requires a registered targetObjectType/);
+
+  const metric = reg.registerMetric({
+    name: 'answer_confidence',
+    targetObjectType: 'Answer',
+    canonicalComputation: 'Mean confidence score across verified answers',
+    unit: 'percentage'
+  });
+
+  assert.strictEqual(metric.name, 'answer_confidence');
+  assert.strictEqual(metric.unit, 'percentage');
+});

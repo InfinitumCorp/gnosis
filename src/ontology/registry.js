@@ -1,0 +1,163 @@
+/**
+ * @fileoverview Databricks Unity-style Ontology Registry for Gnosis
+ * Implements typed Object Types, Link Types, Metric Definitions, schema validation, and versioning.
+ */
+
+class OntologyRegistry {
+  constructor() {
+    this.objectTypes = new Map();
+    this.linkTypes = new Map();
+    this.metricDefinitions = new Map();
+  }
+
+  /**
+   * Register or update an Object Type.
+   * @param {Object} def
+   * @param {string} def.name - Unique name of the object type (e.g. "Document")
+   * @param {string} def.primaryKey - Property name acting as primary key
+   * @param {Object} def.properties - Map of property names to types/definitions
+   * @param {number} [def.version=1] - Schema version
+   * @param {Object} [def.metadata={}] - Tags and metadata
+   * @param {boolean} [def.deprecated=false] - Deprecation flag
+   */
+  registerObjectType(def) {
+    if (!def || typeof def.name !== 'string' || !def.name.trim()) {
+      throw new Error('Object type must have a valid non-empty name');
+    }
+    if (!def.primaryKey || typeof def.primaryKey !== 'string') {
+      throw new Error(`Object type ${def.name} must specify a primaryKey string`);
+    }
+    if (!def.properties || typeof def.properties !== 'object') {
+      throw new Error(`Object type ${def.name} must specify a properties object`);
+    }
+
+    const existing = this.objectTypes.get(def.name);
+    const version = existing ? existing.version + 1 : (def.version || 1);
+
+    const record = {
+      name: def.name.trim(),
+      primaryKey: def.primaryKey,
+      properties: { ...def.properties },
+      version,
+      metadata: { ...(def.metadata || {}) },
+      deprecated: !!def.deprecated,
+      updatedAt: new Date().toISOString()
+    };
+
+    this.objectTypes.set(record.name, record);
+    return record;
+  }
+
+  /**
+   * Register or update a Link Type.
+   * @param {Object} def
+   * @param {string} def.name - Link type name (e.g. "supported_by")
+   * @param {string} def.sourceType - Source Object Type name
+   * @param {string} def.targetType - Target Object Type name
+   * @param {string} [def.cardinality="many-to-many"] - "one-to-one", "one-to-many", "many-to-one", "many-to-many"
+   * @param {Object} [def.metadata={}]
+   */
+  registerLinkType(def) {
+    if (!def || typeof def.name !== 'string' || !def.name.trim()) {
+      throw new Error('Link type must have a valid non-empty name');
+    }
+    if (!def.sourceType || !this.objectTypes.has(def.sourceType)) {
+      throw new Error(`Link type ${def.name} requires a registered sourceType, got: ${def.sourceType}`);
+    }
+    if (!def.targetType || !this.objectTypes.has(def.targetType)) {
+      throw new Error(`Link type ${def.name} requires a registered targetType, got: ${def.targetType}`);
+    }
+
+    const validCardinalities = ['one-to-one', 'one-to-many', 'many-to-one', 'many-to-many'];
+    const cardinality = def.cardinality || 'many-to-many';
+    if (!validCardinalities.includes(cardinality)) {
+      throw new Error(`Invalid cardinality: ${cardinality}`);
+    }
+
+    const record = {
+      name: def.name.trim(),
+      sourceType: def.sourceType,
+      targetType: def.targetType,
+      cardinality,
+      metadata: { ...(def.metadata || {}) },
+      updatedAt: new Date().toISOString()
+    };
+
+    this.linkTypes.set(record.name, record);
+    return record;
+  }
+
+  /**
+   * Register or update a governed Metric Definition.
+   * @param {Object} def
+   * @param {string} def.name - Metric name (e.g. "citation_coverage")
+   * @param {string} def.targetObjectType - Object type this metric applies to
+   * @param {string} def.canonicalComputation - Description or formula of calculation
+   * @param {string} [def.unit=""] - Unit of measure
+   * @param {Object} [def.metadata={}]
+   */
+  registerMetric(def) {
+    if (!def || typeof def.name !== 'string' || !def.name.trim()) {
+      throw new Error('Metric must have a valid non-empty name');
+    }
+    if (!def.targetObjectType || !this.objectTypes.has(def.targetObjectType)) {
+      throw new Error(`Metric ${def.name} requires a registered targetObjectType`);
+    }
+    if (!def.canonicalComputation || typeof def.canonicalComputation !== 'string') {
+      throw new Error(`Metric ${def.name} requires a canonicalComputation string`);
+    }
+
+    const record = {
+      name: def.name.trim(),
+      targetObjectType: def.targetObjectType,
+      canonicalComputation: def.canonicalComputation,
+      unit: def.unit || '',
+      metadata: { ...(def.metadata || {}) },
+      updatedAt: new Date().toISOString()
+    };
+
+    this.metricDefinitions.set(record.name, record);
+    return record;
+  }
+
+  /**
+   * Validate an object instance against its Object Type schema.
+   * @param {string} typeName 
+   * @param {Object} instance 
+   */
+  validateObjectInstance(typeName, instance) {
+    const typeDef = this.objectTypes.get(typeName);
+    if (!typeDef) {
+      throw new Error(`Unknown object type: ${typeName}`);
+    }
+    if (!instance || typeof instance !== 'object') {
+      throw new Error('Object instance must be an object');
+    }
+
+    const pk = typeDef.primaryKey;
+    if (instance[pk] === undefined || instance[pk] === null || instance[pk] === '') {
+      throw new Error(`Missing primary key value for field '${pk}' in type '${typeName}'`);
+    }
+
+    const errors = [];
+    for (const [propName, expectedType] of Object.entries(typeDef.properties)) {
+      const val = instance[propName];
+      if (val !== undefined && val !== null) {
+        let actual = typeof val;
+        if (expectedType === 'array' && !Array.isArray(val)) {
+          errors.push(`Property '${propName}' expected array, got ${actual}`);
+        } else if (expectedType !== 'array' && actual !== expectedType) {
+          errors.push(`Property '${propName}' expected ${expectedType}, got ${actual}`);
+        }
+      }
+    }
+
+    if (errors.length > 0) {
+      throw new Error(`Validation failed for ${typeName}: ${errors.join('; ')}`);
+    }
+
+    return true;
+  }
+}
+
+export { OntologyRegistry };
