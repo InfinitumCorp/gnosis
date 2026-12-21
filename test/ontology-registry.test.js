@@ -137,3 +137,11 @@ test('OntologyRegistry: object-typed property rejects arrays', () => {
   assert.strictEqual(reg.validateObjectInstance('T', { id: 'a', o: { x: 1 } }), true);
   assert.throws(() => reg.validateObjectInstance('T', { id: 'a', o: [1] }), /expected object, got array/);
 });
+
+test('OntologyRegistry: primaryKey property must be a string or number', () => {
+  const reg = new OntologyRegistry();
+  for (const t of ['object', 'array', 'boolean']) {
+    assert.throws(() => reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: { id: t } }), /must be of type string or number/);
+  }
+  assert.strictEqual(reg.registerObjectType({ name: 'N', primaryKey: 'id', properties: { id: 'number' } }).version, 1);
+});

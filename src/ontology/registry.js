@@ -43,6 +43,10 @@ class OntologyRegistry {
       }
     }
 
+    if (def.properties[def.primaryKey] !== 'string' && def.properties[def.primaryKey] !== 'number') {
+      throw new Error(`Object type ${def.name}: primaryKey '${def.primaryKey}' must be of type string or number, got '${def.properties[def.primaryKey]}'`);
+    }
+
     const columnPolicies = {};
     if (def.columnPolicies !== undefined) {
       if (!def.columnPolicies || typeof def.columnPolicies !== 'object' || Array.isArray(def.columnPolicies)) {
