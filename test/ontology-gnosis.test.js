@@ -172,7 +172,7 @@ test('gnosis ontology persists and reloads with links and derived metrics intact
     seed(onto);
     await onto.runAction('link_concept', 'spf', { relatedConceptId: 'dmarc' }, editor);
     await onto.save(file);
-    assert.strictEqual((await stat(file)).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.strictEqual((await stat(file)).mode & 0o777, 0o600); // Windows has no POSIX mode bits
 
     const again = await new GnosisOntology().load(file);
     assert.deepStrictEqual(again.store.toJSON().objects, onto.store.toJSON().objects);

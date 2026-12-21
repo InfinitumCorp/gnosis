@@ -7,7 +7,7 @@
  *  - group-by aggregation over governed metrics (only metrics with a declared aggregation);
  *  - JSON file persistence (atomic write via temp file + rename, mode 0600) and load with re-validation.
  */
-import { readFile, writeFile, rename } from 'node:fs/promises';
+import { readFile, writeFile, rename, unlink } from 'node:fs/promises';
 
 const FORMAT = 'gnosis-ontology-store/1';
 const OPS = new Set(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'exists']);
@@ -40,6 +40,31 @@ function matchOne(actual, cond) {
     }
   }
   return true;
+}
+
+/** Validate filter operators eagerly so bad filters fail even on empty sets or after an early mismatch. */
+function validateConds(where) {
+  for (const cond of Object.values(where)) {
+    if (Array.isArray(cond)) throw new Error("Filter value must be a primitive or an operator object; use { in: [...] } for a list");
+    if (cond === null || typeof cond !== 'object') continue;
+    for (const [op, expected] of Object.entries(cond)) {
+      if (!OPS.has(op)) throw new Error(`Unknown filter operator: ${op}`);
+      if ((op === 'eq' || op === 'ne') && expected !== null && typeof expected === 'object') {
+        throw new Error(`Filter operator '${op}' needs a primitive value`);
+      }
+      if (op === 'in' && !Array.isArray(expected)) throw new Error("Filter operator 'in' needs an array");
+      if (op === 'in' && expected.some((v) => v !== null && typeof v === 'object')) {
+        throw new Error("Filter operator 'in' needs an array of primitive values");
+      }
+      if (op === 'exists' && typeof expected !== 'boolean') throw new Error("Filter operator 'exists' needs a boolean");
+      if (op === 'contains' && !(typeof expected === 'string' || typeof expected === 'boolean' || (typeof expected === 'number' && Number.isFinite(expected)))) {
+        throw new Error("Filter operator 'contains' needs a string, finite number or boolean");
+      }
+      if (['gt', 'gte', 'lt', 'lte'].includes(op) && !((typeof expected === 'number' && Number.isFinite(expected)) || typeof expected === 'string')) {
+        throw new Error(`Filter operator '${op}' needs a finite number or a string`);
+      }
+    }
+  }
 }
 
 function matches(obj, where) {
@@ -185,15 +210,20 @@ class OntologyStore {
   search(type, { where, orderBy, limit = 100, offset = 0 } = {}) {
     this._pk(type);
     if (where) {
+      if (typeof where !== 'object' || Array.isArray(where)) throw new Error('where must be an object');
       const def = this.registry.objectTypes.get(type);
       for (const prop of Object.keys(where)) {
         if (prop !== def.primaryKey && !Object.hasOwn(def.properties, prop)) throw new Error(`Unknown property '${prop}' on ${type}`);
       }
+      validateConds(where);
     }
     let items = [...(this.objects.get(type)?.values() || [])].filter((o) => matches(o, where));
     if (orderBy) {
+      if (typeof orderBy !== 'string') throw new Error('orderBy must be a property name string');
       const desc = orderBy.startsWith('-');
       const prop = desc ? orderBy.slice(1) : orderBy;
+      const odef = this.registry.objectTypes.get(type);
+      if (prop !== odef.primaryKey && !Object.hasOwn(odef.properties, prop)) throw new Error(`Unknown property '${prop}' on ${type}`);
       items.sort((a, b) => {
         const x = a[prop]; const y = b[prop];
         if (x === y) return 0;
@@ -202,8 +232,10 @@ class OntologyStore {
         return (x < y ? -1 : 1) * (desc ? -1 : 1);
       });
     }
-    const lim = Math.max(0, Math.min(Number.isInteger(limit) ? limit : 100, 1000));
-    const off = Math.max(0, Number.isInteger(offset) ? offset : 0);
+    if (!Number.isInteger(limit) || limit < 0) throw new Error('limit must be a non-negative integer');
+    if (!Number.isInteger(offset) || offset < 0) throw new Error('offset must be a non-negative integer');
+    const lim = Math.min(limit, 1000);
+    const off = offset;
     return { total: items.length, items: items.slice(off, off + lim).map(clone) };
   }
 
@@ -234,6 +266,7 @@ class OntologyStore {
   /** Objects directly linked to (type, id). */
   neighbours(type, id, { linkType, direction = 'both' } = {}) {
     if (!['out', 'in', 'both'].includes(direction)) throw new Error(`Invalid direction: ${direction}`);
+    if (linkType !== undefined && !this.registry.linkTypes.has(linkType)) throw new Error(`Unknown link type: ${linkType}`);
     if (!this.getObject(type, id)) throw new Error(`Object ${type}:${id} does not exist`);
     return this._edges(key(type, String(id)), { linkType, direction }).map(({ link, direction: d, other }) => ({
       linkType: link.linkType, direction: d, ...this._nodeObject(other)
@@ -247,10 +280,16 @@ class OntologyStore {
   paths(fromType, fromId, toType, toId, { maxDepth = 3, maxPaths = 50, linkTypes } = {}) {
     if (!this.getObject(fromType, fromId)) throw new Error(`Object ${fromType}:${fromId} does not exist`);
     if (!this.getObject(toType, toId)) throw new Error(`Object ${toType}:${toId} does not exist`);
-    const depth = Math.max(1, Math.min(Number.isInteger(maxDepth) ? maxDepth : 3, MAX_DEPTH_LIMIT));
+    if (!Number.isInteger(maxDepth) || maxDepth < 1) throw new Error('maxDepth must be a positive integer');
+    if (!Number.isInteger(maxPaths) || maxPaths < 0) throw new Error('maxPaths must be a non-negative integer');
+    if (linkTypes !== undefined && (!Array.isArray(linkTypes) || linkTypes.some((t) => typeof t !== 'string'))) {
+      throw new Error('linkTypes must be an array of link type names');
+    }
+    for (const t of linkTypes || []) if (!this.registry.linkTypes.has(t)) throw new Error(`Unknown link type: ${t}`);
+    const depth = Math.min(maxDepth, MAX_DEPTH_LIMIT);
     const start = key(fromType, String(fromId));
     const goal = key(toType, String(toId));
-    const allowed = Array.isArray(linkTypes) ? new Set(linkTypes) : null;
+    const allowed = linkTypes ? new Set(linkTypes) : null;
     const found = [];
     let frontier = [{ nodes: [start], hops: [] }];
     for (let d = 0; d < depth && frontier.length && found.length < maxPaths; d++) {
@@ -282,12 +321,15 @@ class OntologyStore {
     const groupProps = Array.isArray(groupBy) ? groupBy : [groupBy];
     const def = this.registry.objectTypes.get(m.targetObjectType);
     for (const g of groupProps) {
+      if (typeof g !== 'string') throw new Error('groupBy must be a property name or an array of property names');
       if (g !== def.primaryKey && !Object.hasOwn(def.properties, g)) throw new Error(`Unknown group-by property '${g}' on ${def.name}`);
     }
     if (where) {
+      if (typeof where !== 'object' || Array.isArray(where)) throw new Error('where must be an object');
       for (const prop of Object.keys(where)) {
         if (prop !== def.primaryKey && !Object.hasOwn(def.properties, prop)) throw new Error(`Unknown property '${prop}' on ${def.name}`);
       }
+      validateConds(where);
     }
     const all = [...(this.objects.get(m.targetObjectType)?.values() || [])].filter((o) => matches(o, where));
     const groups = new Map();
@@ -308,8 +350,8 @@ class OntologyStore {
         if (nums.length) {
           if (fn === 'sum') value = nums.reduce((a, b) => a + b, 0);
           else if (fn === 'avg') value = nums.reduce((a, b) => a + b, 0) / nums.length;
-          else if (fn === 'min') value = Math.min(...nums);
-          else if (fn === 'max') value = Math.max(...nums);
+          else if (fn === 'min') value = nums.reduce((a, b) => (b < a ? b : a));
+          else if (fn === 'max') value = nums.reduce((a, b) => (b > a ? b : a));
         } else if (fn === 'sum') value = 0;
       }
       out.push({ group, value, count: rows.length });
@@ -331,6 +373,8 @@ class OntologyStore {
   loadJSON(data) {
     if (!data || data.format !== FORMAT) throw new Error(`Unsupported ontology store format: ${data?.format}`);
     const fresh = new OntologyStore(this.registry);
+    if (data.objects != null && (typeof data.objects !== 'object' || Array.isArray(data.objects))) throw new Error('Snapshot objects must be an object keyed by type');
+    if (data.links != null && !Array.isArray(data.links)) throw new Error('Snapshot links must be an array');
     for (const [type, list] of Object.entries(data.objects || {})) {
       if (!Array.isArray(list)) throw new Error(`Objects for ${type} must be an array`);
       const def = this.registry.objectTypes.get(type);
@@ -339,16 +383,24 @@ class OntologyStore {
         this.registry.validateObjectInstance(type, o);
         fresh._rejectUnknownProps(type, o);
         if (!fresh.objects.has(type)) fresh.objects.set(type, new Map());
-        fresh.objects.get(type).set(String(o[def.primaryKey]), clone(o));
+        const oid = String(o[def.primaryKey]);
+        if (fresh.objects.get(type).has(oid)) throw new Error(`Duplicate ${type} id in snapshot: ${oid}`);
+        fresh.objects.get(type).set(oid, clone(o));
       }
     }
     for (const l of data.links || []) {
+      if (!l || typeof l !== 'object' || typeof l.linkType !== 'string' || typeof l.source !== 'string' || typeof l.target !== 'string') {
+        throw new Error('Snapshot link must have string linkType, source and target');
+      }
       const lt = this.registry.linkTypes.get(l.linkType);
       if (!lt) throw new Error(`Unknown link type in snapshot: ${l.linkType}`);
       const s = l.source.slice(lt.sourceType.length + 1);
       const t = l.target.slice(lt.targetType.length + 1);
       if (!l.source.startsWith(`${lt.sourceType}:`) || !l.target.startsWith(`${lt.targetType}:`)) {
-        throw new Error(`Link ${l.id} endpoints do not match link type ${l.linkType}`);
+        throw new Error(`Link ${l.linkType} ${l.source} -> ${l.target} endpoints do not match link type ${l.linkType}`);
+      }
+      if (l.createdAt !== undefined && l.createdAt !== null && (typeof l.createdAt !== 'string' || Number.isNaN(Date.parse(l.createdAt)))) {
+        throw new Error(`Snapshot link ${l.linkType} ${l.source} -> ${l.target} has an invalid createdAt`);
       }
       const added = fresh.addLink(l.linkType, s, t);
       if (l.createdAt) fresh.links.get(added.id).createdAt = l.createdAt;
@@ -363,15 +415,22 @@ class OntologyStore {
   /** Write the snapshot to disk atomically (temp file, then rename). */
   async save(file) {
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmp, JSON.stringify(this.toJSON(), null, 2), { mode: 0o600 });
-    await rename(tmp, file);
+    try {
+      await writeFile(tmp, JSON.stringify(this.toJSON(), null, 2), { mode: 0o600 });
+      await rename(tmp, file);
+    } catch (e) {
+      await unlink(tmp).catch(() => {});
+      throw e;
+    }
   }
 
   /** Load a snapshot from disk. A missing file leaves the store empty. */
   async load(file) {
     let text;
     try { text = await readFile(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return this; throw e; }
-    return this.loadJSON(JSON.parse(text));
+    let data;
+    try { data = JSON.parse(text); } catch (e) { throw new Error(`Ontology snapshot ${file} is not valid JSON: ${e.message}`); }
+    return this.loadJSON(data);
   }
 }
 

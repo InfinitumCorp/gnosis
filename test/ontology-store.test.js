@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert';
-import { mkdtemp, readFile, writeFile, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OntologyRegistry } from '../src/ontology/registry.js';
@@ -145,6 +145,15 @@ test('OntologyStore: group-by aggregation over governed metrics only', () => {
   }), /aggregation.fn must be one of/);
 });
 
+test('OntologyStore: min/max aggregation handles groups too large for argument spreading', () => {
+  const { reg, store } = fixture();
+  reg.registerMetric({ name: 'min_conf', targetObjectType: 'Claim', canonicalComputation: 'min', aggregation: { fn: 'min', property: 'confidence' } });
+  reg.registerMetric({ name: 'max_conf', targetObjectType: 'Claim', canonicalComputation: 'max', aggregation: { fn: 'max', property: 'confidence' } });
+  for (let i = 0; i < 200000; i++) store.objects.get('Claim').set(`b${i}`, { id: `b${i}`, confidence: 0.5 });
+  assert.strictEqual(store.aggregate('min_conf')[0].value, 0.5);
+  assert.strictEqual(store.aggregate('max_conf')[0].value, 0.9);
+});
+
 test('OntologyStore: persistence round-trip through a JSON file', async () => {
   const { reg, store } = fixture();
   store.addLink('supported_by', 'c1', 's1');
@@ -152,7 +161,7 @@ test('OntologyStore: persistence round-trip through a JSON file', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gnosis-onto-'));
   const file = join(dir, 'ontology.json');
   await store.save(file);
-  assert.strictEqual((await stat(file)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.strictEqual((await stat(file)).mode & 0o777, 0o600); // Windows has no POSIX mode bits
 
   const loaded = await new OntologyStore(reg).load(file);
   assert.deepStrictEqual(loaded.toJSON(), store.toJSON());
@@ -176,4 +185,160 @@ test('OntologyStore: persistence round-trip through a JSON file', async () => {
   bad.links.push({ id: 'x', linkType: 'supported_by', source: 'Source:s1', target: 'Claim:c1' });
   assert.throws(() => new OntologyStore(reg).loadJSON(bad), /endpoints do not match/);
   assert.throws(() => new OntologyStore(reg).loadJSON({ format: 'other' }), /Unsupported/);
+});
+
+test('search rejects an unknown or non-string orderBy; loadJSON rejects duplicate ids', () => {
+  const store = fixture().store;
+  assert.throws(() => store.search('Claim', { orderBy: 'nope' }), /Unknown property 'nope'/);
+  assert.throws(() => store.search('Claim', { orderBy: { x: 1 } }), /orderBy must be/);
+  const claim = { id: 'c1', text: 't', verified: false, confidence: 0.5, topic: 'mail', tags: [] };
+  const snap = { format: 'gnosis-ontology-store/1', objects: { Claim: [claim, claim] }, links: [] };
+  assert.throws(() => store.loadJSON(snap), /Duplicate Claim id/);
+});
+
+test('loadJSON rejects malformed snapshot containers and link entries', () => {
+  const { store } = fixture();
+  const f = 'gnosis-ontology-store/1';
+  assert.throws(() => store.loadJSON({ format: f, objects: [], links: [] }), /objects must be an object/);
+  assert.throws(() => store.loadJSON({ format: f, links: {} }), /links must be an array/);
+  for (const l of [null, 5, { linkType: 'supported_by' }, { linkType: 'supported_by', source: 1, target: 'x' }]) {
+    assert.throws(() => store.loadJSON({ format: f, links: [l] }), /string linkType, source and target/);
+  }
+});
+
+test('loadJSON rejects a link with a non-date createdAt', () => {
+  const { store } = fixture();
+  store.upsertObject('Claim', { id: 'c1', text: 't' });
+  store.upsertObject('Source', { id: 's1', url: 'u' });
+  const snap = store.toJSON();
+  for (const bad of [5, 'not-a-date', {}]) {
+    const l = { linkType: 'supported_by', source: 'Claim:c1', target: 'Source:s1', createdAt: bad };
+    assert.throws(() => store.loadJSON({ ...snap, links: [l] }), /invalid createdAt/);
+  }
+  const ok = { linkType: 'supported_by', source: 'Claim:c1', target: 'Source:s1', createdAt: '2026-01-01T00:00:00.000Z' };
+  store.loadJSON({ ...snap, links: [ok] });
+});
+
+test('OntologyStore: search rejects invalid limit/offset', () => {
+  const { store } = fixture();
+  for (const bad of [{ limit: -1 }, { limit: 2.5 }, { limit: '5' }, { limit: null }, { offset: -1 }, { offset: 1.5 }, { offset: '1' }]) {
+    assert.throws(() => store.search('Claim', bad), /non-negative integer/);
+  }
+  assert.equal(store.search('Claim', { limit: 5000 }).items.length, 3);
+});
+
+test('OntologyStore.paths: rejects invalid maxDepth/maxPaths/linkTypes', () => {
+  const { store } = fixture();
+  for (const bad of [0, -1, 1.5, NaN, '3']) {
+    assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: bad }), /maxDepth/);
+  }
+  for (const bad of [-1, 2.5, NaN, '5']) {
+    assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: bad }), /maxPaths/);
+  }
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: 'related_to' }), /linkTypes/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: [1] }), /linkTypes/);
+  assert.deepStrictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 0 }), []);
+});
+
+test('OntologyStore: neighbours and paths reject unknown link types', () => {
+  const { store } = fixture();
+  assert.throws(() => store.neighbours('Concept', 'k1', { linkType: 'nope' }), /Unknown link type: nope/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k1', { linkTypes: ['nope'] }), /Unknown link type: nope/);
+});
+
+test('OntologyStore: failed save leaves no temp file behind', async () => {
+  const { store } = fixture();
+  const dir = await mkdtemp(join(tmpdir(), 'gnosis-onto-'));
+  const target = join(dir, 'target');
+  await mkdir(target); // renaming a file over a directory fails
+  await assert.rejects(() => store.save(target));
+  assert.deepStrictEqual(await readdir(dir), ['target']);
+});
+
+test('load reports the file when the snapshot is not valid JSON, and mismatched endpoints are named', async () => {
+  const { store } = fixture();
+  const dir = await mkdtemp(join(tmpdir(), 'onto-'));
+  const file = join(dir, 'snap.json');
+  await writeFile(file, '{not json');
+  await assert.rejects(() => store.load(file), (e) => e.message.includes(file) && /not valid JSON/.test(e.message));
+  const bad = { linkType: 'supported_by', source: 'Source:s1', target: 'Claim:c1' };
+  assert.throws(() => store.loadJSON({ format: store.toJSON().format, links: [bad] }), /supported_by Source:s1 -> Claim:c1 endpoints do not match/);
+});
+
+test('OntologyStore: non-object where clauses are rejected with a clear error in search and aggregate', () => {
+  const { store } = fixture();
+  for (const bad of ['tls', ['topic'], 5]) {
+    assert.throws(() => store.search('Claim', { where: bad }), /where must be an object/);
+    assert.throws(() => store.aggregate('verified_share', { where: bad }), /where must be an object/);
+  }
+});
+
+test('search and aggregate validate filter operators even when no object would reach them', () => {
+  const empty = new OntologyStore(fixture().store.registry);
+  assert.throws(() => empty.search('Claim', { where: { topic: { bogus: 1 } } }), /Unknown filter operator: bogus/);
+  assert.throws(() => empty.search('Claim', { where: { topic: { in: 'x' } } }), /needs an array/);
+  const { store } = fixture();
+  assert.throws(() => store.search('Claim', { where: { topic: 'zzz', confidence: { bogus: 1 } } }), /Unknown filter operator: bogus/);
+  assert.throws(() => store.aggregate('avg_confidence', { where: { topic: 'zzz', confidence: { bogus: 1 } } }), /Unknown filter operator: bogus/);
+});
+
+test('eq/ne reject object operands instead of silently matching nothing', () => {
+  const { store } = fixture();
+  for (const op of ['eq', 'ne']) {
+    for (const bad of [{ a: 1 }, [1]]) {
+      assert.throws(() => store.search('Claim', { where: { topic: { [op]: bad } } }), /needs a primitive value/);
+    }
+  }
+  assert.doesNotThrow(() => store.search('Claim', { where: { topic: { eq: null } } }));
+});
+
+test('in rejects object elements instead of silently matching nothing', () => {
+  const { store } = fixture();
+  for (const bad of [[{ a: 1 }], ['x', [1]]]) {
+    assert.throws(() => store.search('Claim', { where: { topic: { in: bad } } }), /array of primitive values/);
+  }
+  assert.doesNotThrow(() => store.search('Claim', { where: { topic: { in: ['x', null, 3] } } }));
+});
+
+test('aggregate rejects non-string groupBy entries instead of coercing them to property names', () => {
+  const { store } = fixture();
+  assert.throws(() => store.aggregate('avg_confidence', { groupBy: [['topic']] }), /groupBy must be a property name/);
+  assert.throws(() => store.aggregate('avg_confidence', { groupBy: [null] }), /groupBy must be a property name/);
+  assert.throws(() => store.aggregate('avg_confidence', { groupBy: null }), /groupBy must be a property name/);
+  assert.equal(store.aggregate('avg_confidence', { groupBy: 'topic' }).length, 2);
+});
+
+test("filter operator 'exists' requires a boolean instead of coercing truthy strings", () => {
+  const { store } = fixture();
+  for (const bad of ['false', 0, null, 'no']) {
+    assert.throws(() => store.search('Claim', { where: { tags: { exists: bad } } }), /'exists' needs a boolean/);
+    assert.throws(() => store.aggregate('avg_confidence', { where: { tags: { exists: bad } } }), /'exists' needs a boolean/);
+  }
+  assert.equal(store.search('Claim', { where: { tags: { exists: false } } }).total, 2);
+  assert.equal(store.search('Claim', { where: { tags: { exists: true } } }).total, 1);
+});
+
+test('range operators reject non-comparable operands instead of silently matching nothing', () => {
+  const { store } = fixture();
+  for (const op of ['gt', 'gte', 'lt', 'lte']) {
+    for (const bad of [null, undefined, {}, [1], NaN, true]) {
+      assert.throws(() => store.search('Claim', { where: { confidence: { [op]: bad } } }), new RegExp(`'${op}' needs a finite number or a string`));
+      assert.throws(() => store.aggregate('avg_confidence', { where: { confidence: { [op]: bad } } }), /needs a finite number or a string/);
+    }
+  }
+  assert.ok(store.search('Claim', { where: { confidence: { gte: 0 } } }).total >= 0);
+});
+
+test("filter operator 'contains' rejects object/null operands instead of silently matching nothing", () => {
+  const { store } = fixture();
+  for (const bad of [null, {}, [1], NaN, undefined]) {
+    assert.throws(() => store.search('Claim', { where: { tags: { contains: bad } } }), /'contains' needs a string, finite number or boolean/);
+  }
+  assert.equal(store.search('Claim', { where: { tags: { contains: 'web' } } }).total, 1);
+});
+
+test('a bare array filter value is rejected instead of silently matching nothing', () => {
+  const { store } = fixture();
+  assert.throws(() => store.search('Claim', { where: { topic: ['tls', 'mail'] } }), /use \{ in: \[\.\.\.\] \}/);
+  assert.doesNotThrow(() => store.search('Claim', { where: { topic: { in: ['tls', 'mail'] } } }));
 });

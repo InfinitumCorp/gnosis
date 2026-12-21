@@ -40,6 +40,21 @@ class OntologyRegistry {
       throw new Error(`Object type ${def.name} must specify a properties object`);
     }
 
+    if (Array.isArray(def.properties) || !Object.hasOwn(def.properties, def.primaryKey)) {
+      throw new Error(`Object type ${def.name}: primaryKey '${def.primaryKey}' must be one of its properties`);
+    }
+
+    const propertyTypes = ['string', 'number', 'boolean', 'object', 'array'];
+    for (const [prop, type] of Object.entries(def.properties)) {
+      if (!propertyTypes.includes(type)) {
+        throw new Error(`Object type ${def.name}: property '${prop}' has unsupported type '${String(type)}'; expected one of ${propertyTypes.join(', ')}`);
+      }
+    }
+
+    if (def.properties[def.primaryKey] !== 'string' && def.properties[def.primaryKey] !== 'number') {
+      throw new Error(`Object type ${def.name}: primaryKey '${def.primaryKey}' must be of type string or number, got '${def.properties[def.primaryKey]}'`);
+    }
+
     const columnPolicies = {};
     if (def.columnPolicies !== undefined) {
       if (!def.columnPolicies || typeof def.columnPolicies !== 'object' || Array.isArray(def.columnPolicies)) {
@@ -80,7 +95,7 @@ class OntologyRegistry {
       }
     }
 
-    const existing = this.objectTypes.get(def.name);
+    const existing = this.objectTypes.get(def.name.trim());
     const version = existing ? existing.version + 1 : (def.version || 1);
 
     const record = {
@@ -185,8 +200,48 @@ class OntologyRegistry {
           throw new Error(`Metric ${def.name} aggregation ${a.fn} needs a number property of ${def.targetObjectType}`);
         }
       }
+      if ((a.fn === 'count' || a.fn === 'ratio') && a.property !== undefined) {
+        throw new Error(`Metric ${def.name} aggregation ${a.fn} does not support property; only sum/avg/min/max use it`);
+      }
+      if (a.fn !== 'ratio' && a.where !== undefined) {
+        throw new Error(`Metric ${def.name} aggregation ${a.fn} does not support where; only ratio uses it`);
+      }
       if (a.fn === 'ratio' && (!a.where || typeof a.where !== 'object' || Array.isArray(a.where))) {
         throw new Error(`Metric ${def.name} aggregation ratio needs a where object`);
+      }
+      if (a.fn === 'ratio' && Object.keys(a.where).length === 0) {
+        throw new Error(`Metric ${def.name} aggregation ratio where object is empty and would match every object`);
+      }
+      if (a.fn === 'ratio') {
+        const pk = this.objectTypes.get(def.targetObjectType).primaryKey;
+        const ops = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'exists'];
+        // The where clause is JSON-cloned below: undefined/function/symbol values would be dropped and NaN/Infinity
+        // turned into null, silently changing what the ratio matches. Only JSON-stable scalars are accepted.
+        const jsonScalar = (v) => v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v));
+        for (const [prop, cond] of Object.entries(a.where)) {
+          if (prop !== pk && !Object.hasOwn(props, prop)) {
+            throw new Error(`Metric ${def.name} aggregation where references unknown property '${prop}' on ${def.targetObjectType}`);
+          }
+          if (Array.isArray(cond)) throw new Error(`Metric ${def.name} aggregation where value for '${prop}' must be a primitive or an operator object; use { in: [...] } for a list`);
+          if (cond !== null && typeof cond !== 'object' && !jsonScalar(cond)) {
+            throw new Error(`Metric ${def.name} aggregation where value for '${prop}' must be a JSON-serializable primitive`);
+          }
+          if (cond === null || typeof cond !== 'object') continue;
+          if (Object.keys(cond).length === 0) throw new Error(`Metric ${def.name} aggregation where operator object for '${prop}' is empty and would match every object`);
+          for (const [op, expected] of Object.entries(cond)) {
+            if (!ops.includes(op)) throw new Error(`Metric ${def.name} aggregation where uses unknown filter operator: ${op}`);
+            if ((op === 'eq' || op === 'ne') && !jsonScalar(expected)) throw new Error(`Metric ${def.name} aggregation where operator '${op}' needs a primitive value`);
+            if (op === 'in' && !Array.isArray(expected)) throw new Error(`Metric ${def.name} aggregation where operator 'in' needs an array`);
+            if (op === 'in' && !expected.every(jsonScalar)) throw new Error(`Metric ${def.name} aggregation where operator 'in' needs an array of primitive values`);
+            if (op === 'exists' && typeof expected !== 'boolean') throw new Error(`Metric ${def.name} aggregation where operator 'exists' needs a boolean`);
+            if (op === 'contains' && !(typeof expected === 'string' || typeof expected === 'boolean' || (typeof expected === 'number' && Number.isFinite(expected)))) {
+              throw new Error(`Metric ${def.name} aggregation where operator 'contains' needs a string, finite number or boolean`);
+            }
+            if (['gt', 'gte', 'lt', 'lte'].includes(op) && !((typeof expected === 'number' && Number.isFinite(expected)) || typeof expected === 'string')) {
+              throw new Error(`Metric ${def.name} aggregation where operator '${op}' needs a finite number or a string`);
+            }
+          }
+        }
       }
       aggregation = JSON.parse(JSON.stringify({ fn: a.fn, property: a.property, where: a.where }));
     }
@@ -215,7 +270,7 @@ class OntologyRegistry {
     if (!typeDef) {
       throw new Error(`Unknown object type: ${typeName}`);
     }
-    if (!instance || typeof instance !== 'object') {
+    if (!instance || typeof instance !== 'object' || Array.isArray(instance)) {
       throw new Error('Object instance must be an object');
     }
 
@@ -231,7 +286,11 @@ class OntologyRegistry {
         let actual = typeof val;
         if (expectedType === 'array' && !Array.isArray(val)) {
           errors.push(`Property '${propName}' expected array, got ${actual}`);
-        } else if (expectedType !== 'array' && actual !== expectedType) {
+        } else if (expectedType === 'number' && actual === 'number' && !Number.isFinite(val)) {
+          errors.push(`Property '${propName}' must be a finite number`);
+        } else if (expectedType === 'object' && (actual !== 'object' || Array.isArray(val))) {
+          errors.push(`Property '${propName}' expected object, got ${Array.isArray(val) ? 'array' : actual}`);
+        } else if (expectedType !== 'array' && expectedType !== 'object' && actual !== expectedType) {
           errors.push(`Property '${propName}' expected ${expectedType}, got ${actual}`);
         }
       }
