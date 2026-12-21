@@ -186,3 +186,11 @@ test('search rejects an unknown or non-string orderBy; loadJSON rejects duplicat
   const snap = { format: 'gnosis-ontology-store/1', objects: { Claim: [claim, claim] }, links: [] };
   assert.throws(() => store.loadJSON(snap), /Duplicate Claim id/);
 });
+
+test('OntologyStore: search rejects invalid limit/offset', () => {
+  const { store } = fixture();
+  for (const bad of [{ limit: -1 }, { limit: 2.5 }, { limit: '5' }, { limit: null }, { offset: -1 }, { offset: 1.5 }, { offset: '1' }]) {
+    assert.throws(() => store.search('Claim', bad), /non-negative integer/);
+  }
+  assert.equal(store.search('Claim', { limit: 5000 }).items.length, 3);
+});

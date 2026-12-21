@@ -183,8 +183,10 @@ class OntologyStore {
         return (x < y ? -1 : 1) * (desc ? -1 : 1);
       });
     }
-    const lim = Math.max(0, Math.min(Number.isInteger(limit) ? limit : 100, 1000));
-    const off = Math.max(0, Number.isInteger(offset) ? offset : 0);
+    if (!Number.isInteger(limit) || limit < 0) throw new Error('limit must be a non-negative integer');
+    if (!Number.isInteger(offset) || offset < 0) throw new Error('offset must be a non-negative integer');
+    const lim = Math.min(limit, 1000);
+    const off = offset;
     return { total: items.length, items: items.slice(off, off + lim).map(clone) };
   }
 
