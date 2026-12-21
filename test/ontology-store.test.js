@@ -264,3 +264,11 @@ test('load reports the file when the snapshot is not valid JSON, and mismatched 
   const bad = { linkType: 'supported_by', source: 'Source:s1', target: 'Claim:c1' };
   assert.throws(() => store.loadJSON({ format: store.toJSON().format, links: [bad] }), /supported_by Source:s1 -> Claim:c1 endpoints do not match/);
 });
+
+test('OntologyStore: non-object where clauses are rejected with a clear error in search and aggregate', () => {
+  const { store } = fixture();
+  for (const bad of ['tls', ['topic'], 5]) {
+    assert.throws(() => store.search('Claim', { where: bad }), /where must be an object/);
+    assert.throws(() => store.aggregate('verified_share', { where: bad }), /where must be an object/);
+  }
+});

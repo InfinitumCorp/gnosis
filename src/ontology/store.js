@@ -163,6 +163,7 @@ class OntologyStore {
   search(type, { where, orderBy, limit = 100, offset = 0 } = {}) {
     this._pk(type);
     if (where) {
+      if (typeof where !== 'object' || Array.isArray(where)) throw new Error('where must be an object');
       const def = this.registry.objectTypes.get(type);
       for (const prop of Object.keys(where)) {
         if (prop !== def.primaryKey && !Object.hasOwn(def.properties, prop)) throw new Error(`Unknown property '${prop}' on ${type}`);
@@ -275,6 +276,7 @@ class OntologyStore {
       if (g !== def.primaryKey && !Object.hasOwn(def.properties, g)) throw new Error(`Unknown group-by property '${g}' on ${def.name}`);
     }
     if (where) {
+      if (typeof where !== 'object' || Array.isArray(where)) throw new Error('where must be an object');
       for (const prop of Object.keys(where)) {
         if (prop !== def.primaryKey && !Object.hasOwn(def.properties, prop)) throw new Error(`Unknown property '${prop}' on ${def.name}`);
       }
