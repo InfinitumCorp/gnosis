@@ -152,6 +152,13 @@ class OntologyRegistry {
           for (const [op, expected] of Object.entries(cond)) {
             if (!ops.includes(op)) throw new Error(`Metric ${def.name} aggregation where uses unknown filter operator: ${op}`);
             if (op === 'in' && !Array.isArray(expected)) throw new Error(`Metric ${def.name} aggregation where operator 'in' needs an array`);
+            if (op === 'exists' && typeof expected !== 'boolean') throw new Error(`Metric ${def.name} aggregation where operator 'exists' needs a boolean`);
+            if (op === 'contains' && !(typeof expected === 'string' || typeof expected === 'boolean' || (typeof expected === 'number' && Number.isFinite(expected)))) {
+              throw new Error(`Metric ${def.name} aggregation where operator 'contains' needs a string, finite number or boolean`);
+            }
+            if (['gt', 'gte', 'lt', 'lte'].includes(op) && !((typeof expected === 'number' && Number.isFinite(expected)) || typeof expected === 'string')) {
+              throw new Error(`Metric ${def.name} aggregation where operator '${op}' needs a finite number or a string`);
+            }
           }
         }
       }
