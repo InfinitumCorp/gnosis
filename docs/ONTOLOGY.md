@@ -22,7 +22,7 @@ Code lives in `src/ontology/`:
 An object type has a `name`, a `primaryKey`, typed `properties` (`string`, `number`, `boolean`,
 `object`, `array`), a schema `version`, `metadata` (tags, description), optional `columnPolicies`
 (column-level read policies, see section 3) and a `deprecated` flag. Writes to a deprecated type are refused.
-Registering a type again with the same name bumps its version (`v1 -> v2`); every saved snapshot
+Registering a type again with the same name bumps its version (`v1 -> v2`) and appends a change record (added, removed and retyped properties, deprecation flips) readable with `registry.getSchemaHistory(name)`; every saved snapshot
 records the schema version of each type it was written under. Writes are validated against the schema: the primary key
 must be present, property types must match, and properties the type does not declare are rejected
 (checked with `Object.hasOwn`, so inherited names such as `__proto__` or `constructor` never pass).

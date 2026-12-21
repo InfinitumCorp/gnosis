@@ -8,6 +8,13 @@ class OntologyRegistry {
     this.objectTypes = new Map();
     this.linkTypes = new Map();
     this.metricDefinitions = new Map();
+    /** @type {Map<string, Array<object>>} per object type: one entry per registration (version, time, what changed) */
+    this.schemaHistory = new Map();
+  }
+
+  /** Recorded schema changes for an object type, oldest first (copies). */
+  getSchemaHistory(typeName) {
+    return (this.schemaHistory.get(typeName) || []).map((e) => JSON.parse(JSON.stringify(e)));
   }
 
   /**
@@ -88,6 +95,20 @@ class OntologyRegistry {
       updatedAt: new Date().toISOString()
     };
 
+    const prev = existing || null;
+    const prevProps = prev ? prev.properties : {};
+    const change = {
+      version,
+      at: record.updatedAt,
+      kind: prev ? 'updated' : 'created',
+      addedProperties: Object.keys(record.properties).filter((k) => !Object.hasOwn(prevProps, k)),
+      removedProperties: Object.keys(prevProps).filter((k) => !Object.hasOwn(record.properties, k)),
+      retypedProperties: Object.keys(record.properties).filter((k) => Object.hasOwn(prevProps, k) && prevProps[k] !== record.properties[k]),
+      deprecationChanged: prev ? prev.deprecated !== record.deprecated : record.deprecated
+    };
+    const hist = this.schemaHistory.get(record.name) || [];
+    hist.push(change);
+    this.schemaHistory.set(record.name, hist);
     this.objectTypes.set(record.name, record);
     return record;
   }

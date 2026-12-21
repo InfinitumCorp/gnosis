@@ -78,3 +78,19 @@ test('OntologyRegistry: registers metrics with canonical computations', () => {
   assert.strictEqual(metric.name, 'answer_confidence');
   assert.strictEqual(metric.unit, 'percentage');
 });
+
+test('OntologyRegistry: records a schema change history for every version bump', () => {
+  const r = new OntologyRegistry();
+  r.registerObjectType({ name: 'Doc', primaryKey: 'id', properties: { id: 'string', title: 'string', n: 'number' } });
+  r.registerObjectType({ name: 'Doc', primaryKey: 'id', properties: { id: 'string', title: 'string', n: 'string', tag: 'string' } });
+  r.registerObjectType({ name: 'Doc', primaryKey: 'id', properties: { id: 'string', title: 'string', n: 'string', tag: 'string' }, deprecated: true });
+  const h = r.getSchemaHistory('Doc');
+  assert.deepEqual(h.map((e) => [e.version, e.kind]), [[1, 'created'], [2, 'updated'], [3, 'updated']]);
+  assert.deepEqual(h[1].addedProperties, ['tag']);
+  assert.deepEqual(h[1].retypedProperties, ['n']);
+  assert.deepEqual(h[1].removedProperties, []);
+  assert.equal(h[2].deprecationChanged, true);
+  h[0].version = 99; // returned copies cannot alter the record
+  assert.equal(r.getSchemaHistory('Doc')[0].version, 1);
+  assert.deepEqual(r.getSchemaHistory('Nope'), []);
+});
