@@ -141,6 +141,20 @@ class OntologyRegistry {
       if (a.fn === 'ratio' && (!a.where || typeof a.where !== 'object' || Array.isArray(a.where))) {
         throw new Error(`Metric ${def.name} aggregation ratio needs a where object`);
       }
+      if (a.fn === 'ratio') {
+        const pk = this.objectTypes.get(def.targetObjectType).primaryKey;
+        const ops = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'exists'];
+        for (const [prop, cond] of Object.entries(a.where)) {
+          if (prop !== pk && !Object.hasOwn(props, prop)) {
+            throw new Error(`Metric ${def.name} aggregation where references unknown property '${prop}' on ${def.targetObjectType}`);
+          }
+          if (cond === null || typeof cond !== 'object' || Array.isArray(cond)) continue;
+          for (const [op, expected] of Object.entries(cond)) {
+            if (!ops.includes(op)) throw new Error(`Metric ${def.name} aggregation where uses unknown filter operator: ${op}`);
+            if (op === 'in' && !Array.isArray(expected)) throw new Error(`Metric ${def.name} aggregation where operator 'in' needs an array`);
+          }
+        }
+      }
       aggregation = JSON.parse(JSON.stringify({ fn: a.fn, property: a.property, where: a.where }));
     }
 

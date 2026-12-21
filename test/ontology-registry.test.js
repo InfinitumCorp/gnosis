@@ -78,3 +78,14 @@ test('OntologyRegistry: registers metrics with canonical computations', () => {
   assert.strictEqual(metric.name, 'answer_confidence');
   assert.strictEqual(metric.unit, 'percentage');
 });
+
+test('OntologyRegistry: ratio metric where is validated at registration', () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({ name: 'Finding', primaryKey: 'id', properties: { id: 'string', open: 'boolean', score: 'number' } });
+  const base = { name: 'm', targetObjectType: 'Finding', canonicalComputation: 'share' };
+  assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { nope: true } } }), /unknown property 'nope'/);
+  assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { score: { bogus: 1 } } } }), /unknown filter operator: bogus/);
+  assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { score: { in: 3 } } } }), /needs an array/);
+  const ok = reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { open: true, score: { gte: 5 } } } });
+  assert.strictEqual(ok.aggregation.fn, 'ratio');
+});
