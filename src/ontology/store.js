@@ -275,7 +275,7 @@ class OntologyStore {
 
   /**
    * All simple paths (no repeated node) between two objects, following links in either direction,
-   * up to maxDepth hops (capped at 6), shortest first, at most maxPaths results.
+   * up to maxDepth hops (capped at 6), shortest first, at most maxPaths results (capped at 50).
    */
   paths(fromType, fromId, toType, toId, { maxDepth = 3, maxPaths = 50, linkTypes } = {}) {
     if (!this.getObject(fromType, fromId)) throw new Error(`Object ${fromType}:${fromId} does not exist`);
@@ -287,12 +287,13 @@ class OntologyStore {
     }
     for (const t of linkTypes || []) if (!this.registry.linkTypes.has(t)) throw new Error(`Unknown link type: ${t}`);
     const depth = Math.min(maxDepth, MAX_DEPTH_LIMIT);
+    const cap = Math.min(maxPaths, 50);
     const start = key(fromType, String(fromId));
     const goal = key(toType, String(toId));
     const allowed = linkTypes ? new Set(linkTypes) : null;
     const found = [];
     let frontier = [{ nodes: [start], hops: [] }];
-    for (let d = 0; d < depth && frontier.length && found.length < maxPaths; d++) {
+    for (let d = 0; d < depth && frontier.length && found.length < cap; d++) {
       const next = [];
       for (const p of frontier) {
         const last = p.nodes[p.nodes.length - 1];
@@ -300,7 +301,7 @@ class OntologyStore {
           if (allowed && !allowed.has(link.linkType)) continue;
           if (p.nodes.includes(other)) continue;
           const np = { nodes: [...p.nodes, other], hops: [...p.hops, { linkType: link.linkType, direction }] };
-          if (other === goal) { if (found.length < maxPaths) found.push(np); } else next.push(np);
+          if (other === goal) { if (found.length < cap) found.push(np); } else next.push(np);
         }
       }
       frontier = next;
