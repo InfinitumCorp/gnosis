@@ -156,6 +156,7 @@ class OntologyRegistry {
             throw new Error(`Metric ${def.name} aggregation where value for '${prop}' must be a JSON-serializable primitive`);
           }
           if (cond === null || typeof cond !== 'object') continue;
+          if (Object.keys(cond).length === 0) throw new Error(`Metric ${def.name} aggregation where operator object for '${prop}' is empty and would match every object`);
           for (const [op, expected] of Object.entries(cond)) {
             if (!ops.includes(op)) throw new Error(`Metric ${def.name} aggregation where uses unknown filter operator: ${op}`);
             if ((op === 'eq' || op === 'ne') && !jsonScalar(expected)) throw new Error(`Metric ${def.name} aggregation where operator '${op}' needs a primitive value`);
