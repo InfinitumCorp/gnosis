@@ -123,3 +123,10 @@ test('OntologyRegistry: primaryKey must be a declared property and re-registrati
   assert.strictEqual(reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: { id: 'string' } }).version, 1);
   assert.strictEqual(reg.registerObjectType({ name: ' T ', primaryKey: 'id', properties: { id: 'string' } }).version, 2);
 });
+
+test('OntologyRegistry: rejects unsupported property types at registration', () => {
+  const reg = new OntologyRegistry();
+  assert.throws(() => reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: { id: 'string', n: 'int' } }), /property 'n' has unsupported type 'int'/);
+  assert.throws(() => reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: { id: 'string', n: null } }), /unsupported type 'null'/);
+  assert.strictEqual(reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: { id: 'string', a: 'array', o: 'object', b: 'boolean', n: 'number' } }).version, 1);
+});

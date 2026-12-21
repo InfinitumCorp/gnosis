@@ -36,6 +36,13 @@ class OntologyRegistry {
       throw new Error(`Object type ${def.name}: primaryKey '${def.primaryKey}' must be one of its properties`);
     }
 
+    const propertyTypes = ['string', 'number', 'boolean', 'object', 'array'];
+    for (const [prop, type] of Object.entries(def.properties)) {
+      if (!propertyTypes.includes(type)) {
+        throw new Error(`Object type ${def.name}: property '${prop}' has unsupported type '${String(type)}'; expected one of ${propertyTypes.join(', ')}`);
+      }
+    }
+
     const columnPolicies = {};
     if (def.columnPolicies !== undefined) {
       if (!def.columnPolicies || typeof def.columnPolicies !== 'object' || Array.isArray(def.columnPolicies)) {
