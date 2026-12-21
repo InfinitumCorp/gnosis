@@ -281,3 +281,11 @@ test('search and aggregate validate filter operators even when no object would r
   assert.throws(() => store.search('Claim', { where: { topic: 'zzz', confidence: { bogus: 1 } } }), /Unknown filter operator: bogus/);
   assert.throws(() => store.aggregate('avg_confidence', { where: { topic: 'zzz', confidence: { bogus: 1 } } }), /Unknown filter operator: bogus/);
 });
+
+test('aggregate rejects non-string groupBy entries instead of coercing them to property names', () => {
+  const { store } = fixture();
+  assert.throws(() => store.aggregate('avg_confidence', { groupBy: [['topic']] }), /groupBy must be a property name/);
+  assert.throws(() => store.aggregate('avg_confidence', { groupBy: [null] }), /groupBy must be a property name/);
+  assert.throws(() => store.aggregate('avg_confidence', { groupBy: null }), /groupBy must be a property name/);
+  assert.equal(store.aggregate('avg_confidence', { groupBy: 'topic' }).length, 2);
+});

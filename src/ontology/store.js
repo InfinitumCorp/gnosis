@@ -285,6 +285,7 @@ class OntologyStore {
     const groupProps = Array.isArray(groupBy) ? groupBy : [groupBy];
     const def = this.registry.objectTypes.get(m.targetObjectType);
     for (const g of groupProps) {
+      if (typeof g !== 'string') throw new Error('groupBy must be a property name or an array of property names');
       if (g !== def.primaryKey && !Object.hasOwn(def.properties, g)) throw new Error(`Unknown group-by property '${g}' on ${def.name}`);
     }
     if (where) {
