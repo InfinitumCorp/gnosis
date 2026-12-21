@@ -242,6 +242,7 @@ export class GnosisOntology {
     const r = this.registry;
     return {
       objectTypes: [...r.objectTypes.values()],
+      schemaHistory: Object.fromEntries([...r.objectTypes.keys()].map((n) => [n, r.getSchemaHistory(n)])),
       linkTypes: [...r.linkTypes.values()],
       metrics: [...r.metricDefinitions.values()],
       actions: [...this.actions.actionTypes.values()].map((a) => ({
