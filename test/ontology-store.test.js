@@ -289,3 +289,13 @@ test('aggregate rejects non-string groupBy entries instead of coercing them to p
   assert.throws(() => store.aggregate('avg_confidence', { groupBy: null }), /groupBy must be a property name/);
   assert.equal(store.aggregate('avg_confidence', { groupBy: 'topic' }).length, 2);
 });
+
+test("filter operator 'exists' requires a boolean instead of coercing truthy strings", () => {
+  const { store } = fixture();
+  for (const bad of ['false', 0, null, 'no']) {
+    assert.throws(() => store.search('Claim', { where: { tags: { exists: bad } } }), /'exists' needs a boolean/);
+    assert.throws(() => store.aggregate('avg_confidence', { where: { tags: { exists: bad } } }), /'exists' needs a boolean/);
+  }
+  assert.equal(store.search('Claim', { where: { tags: { exists: false } } }).total, 2);
+  assert.equal(store.search('Claim', { where: { tags: { exists: true } } }).total, 1);
+});
