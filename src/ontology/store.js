@@ -170,8 +170,11 @@ class OntologyStore {
     }
     let items = [...(this.objects.get(type)?.values() || [])].filter((o) => matches(o, where));
     if (orderBy) {
+      if (typeof orderBy !== 'string') throw new Error('orderBy must be a property name string');
       const desc = orderBy.startsWith('-');
       const prop = desc ? orderBy.slice(1) : orderBy;
+      const odef = this.registry.objectTypes.get(type);
+      if (prop !== odef.primaryKey && !Object.hasOwn(odef.properties, prop)) throw new Error(`Unknown property '${prop}' on ${type}`);
       items.sort((a, b) => {
         const x = a[prop]; const y = b[prop];
         if (x === y) return 0;
@@ -317,7 +320,9 @@ class OntologyStore {
         this.registry.validateObjectInstance(type, o);
         fresh._rejectUnknownProps(type, o);
         if (!fresh.objects.has(type)) fresh.objects.set(type, new Map());
-        fresh.objects.get(type).set(String(o[def.primaryKey]), clone(o));
+        const oid = String(o[def.primaryKey]);
+        if (fresh.objects.get(type).has(oid)) throw new Error(`Duplicate ${type} id in snapshot: ${oid}`);
+        fresh.objects.get(type).set(oid, clone(o));
       }
     }
     for (const l of data.links || []) {

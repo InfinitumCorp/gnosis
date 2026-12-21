@@ -177,3 +177,12 @@ test('OntologyStore: persistence round-trip through a JSON file', async () => {
   assert.throws(() => new OntologyStore(reg).loadJSON(bad), /endpoints do not match/);
   assert.throws(() => new OntologyStore(reg).loadJSON({ format: 'other' }), /Unsupported/);
 });
+
+test('search rejects an unknown or non-string orderBy; loadJSON rejects duplicate ids', () => {
+  const store = fixture().store;
+  assert.throws(() => store.search('Claim', { orderBy: 'nope' }), /Unknown property 'nope'/);
+  assert.throws(() => store.search('Claim', { orderBy: { x: 1 } }), /orderBy must be/);
+  const claim = { id: 'c1', text: 't', verified: false, confidence: 0.5, topic: 'mail', tags: [] };
+  const snap = { format: 'gnosis-ontology-store/1', objects: { Claim: [claim, claim] }, links: [] };
+  assert.throws(() => store.loadJSON(snap), /Duplicate Claim id/);
+});
