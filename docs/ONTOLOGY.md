@@ -60,7 +60,11 @@ enforces cardinality, rejects duplicate links and removes links when an object i
 A metric has a `name`, a `targetObjectType`, a `unit`, a human-readable `canonicalComputation` and a
 machine `aggregation` `{ fn, property?, where? }` where `fn` is `count`, `sum`, `avg`, `min`, `max` or
 `ratio` (share of objects matching `where`). The registry checks on registration that `sum/avg/min/max`
-point at a number property. Callers can filter and group a metric but can never change its formula.
+point at a number property, that `ratio` has a non-empty `where`, and that `where` only names known
+properties with JSON-serializable values. Operator objects accept `eq`, `ne`, `gt`, `gte`, `lt`, `lte`
+(number or string), `in` (array of primitives), `contains` (string, finite number or boolean) and `exists`
+(boolean); an empty operator object or an unknown operator is refused, because it would silently match every
+object. Callers can filter and group a metric but can never change its formula.
 
 | Metric | On | Canonical computation |
 | --- | --- | --- |
@@ -238,7 +242,9 @@ All Gnosis definitions are in `src/ontology/gnosis.js`:
 - **New action**: `actions.registerActionType(...)` in `defineActions` with parameters, a policy, a
   pre-condition and a handler. Return link side effects from the map at the end of `defineActions`.
 - **Restricting a property**: add `columnPolicies: { <property>: { roles: [...] } }` to its type.
-- **Changing a type**: re-register it; the version is bumped. Existing data is re-validated on load,
+- **Changing a type**: re-register it; the version is bumped and `registry.getSchemaHistory(type)` (also
+  returned as `schemaHistory` by `ontology_describe`) records the version, time and added, removed or retyped
+  properties and deprecation flips. Existing data is re-validated on load,
   so add new properties rather than changing the type of existing ones.
 
 Agent tools, enums and the HTTP routes pick up new definitions automatically. Add tests under

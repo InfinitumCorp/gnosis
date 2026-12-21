@@ -35,3 +35,10 @@ test('docs/ONTOLOGY.md documents each action policy role and the HTTP routes', (
   }
   for (const env of ['GNOSIS_ONTOLOGY_FILE', 'GNOSIS_ONTOLOGY_ROLES']) assert.ok(mentioned(env), `${env} is not documented`);
 });
+
+test('docs/ONTOLOGY.md documents schema history and every metric filter operator', () => {
+  assert.ok(mentioned('schemaHistory'), 'schemaHistory is not documented');
+  for (const op of ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'exists']) {
+    assert.ok(mentioned(op), `filter operator \`${op}\` is not documented`);
+  }
+});
