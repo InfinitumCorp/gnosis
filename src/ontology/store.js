@@ -50,6 +50,9 @@ function validateConds(where) {
       if (!OPS.has(op)) throw new Error(`Unknown filter operator: ${op}`);
       if (op === 'in' && !Array.isArray(expected)) throw new Error("Filter operator 'in' needs an array");
       if (op === 'exists' && typeof expected !== 'boolean') throw new Error("Filter operator 'exists' needs a boolean");
+      if (op === 'contains' && !(typeof expected === 'string' || typeof expected === 'boolean' || (typeof expected === 'number' && Number.isFinite(expected)))) {
+        throw new Error("Filter operator 'contains' needs a string, finite number or boolean");
+      }
       if (['gt', 'gte', 'lt', 'lte'].includes(op) && !((typeof expected === 'number' && Number.isFinite(expected)) || typeof expected === 'string')) {
         throw new Error(`Filter operator '${op}' needs a finite number or a string`);
       }

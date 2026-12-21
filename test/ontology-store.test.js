@@ -310,3 +310,11 @@ test('range operators reject non-comparable operands instead of silently matchin
   }
   assert.ok(store.search('Claim', { where: { confidence: { gte: 0 } } }).total >= 0);
 });
+
+test("filter operator 'contains' rejects object/null operands instead of silently matching nothing", () => {
+  const { store } = fixture();
+  for (const bad of [null, {}, [1], NaN, undefined]) {
+    assert.throws(() => store.search('Claim', { where: { tags: { contains: bad } } }), /'contains' needs a string, finite number or boolean/);
+  }
+  assert.equal(store.search('Claim', { where: { tags: { contains: 'web' } } }).total, 1);
+});
