@@ -272,3 +272,12 @@ test('OntologyStore: non-object where clauses are rejected with a clear error in
     assert.throws(() => store.aggregate('verified_share', { where: bad }), /where must be an object/);
   }
 });
+
+test('search and aggregate validate filter operators even when no object would reach them', () => {
+  const empty = new OntologyStore(fixture().store.registry);
+  assert.throws(() => empty.search('Claim', { where: { topic: { bogus: 1 } } }), /Unknown filter operator: bogus/);
+  assert.throws(() => empty.search('Claim', { where: { topic: { in: 'x' } } }), /needs an array/);
+  const { store } = fixture();
+  assert.throws(() => store.search('Claim', { where: { topic: 'zzz', confidence: { bogus: 1 } } }), /Unknown filter operator: bogus/);
+  assert.throws(() => store.aggregate('avg_confidence', { where: { topic: 'zzz', confidence: { bogus: 1 } } }), /Unknown filter operator: bogus/);
+});

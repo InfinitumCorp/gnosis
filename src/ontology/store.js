@@ -42,6 +42,17 @@ function matchOne(actual, cond) {
   return true;
 }
 
+/** Validate filter operators eagerly so bad filters fail even on empty sets or after an early mismatch. */
+function validateConds(where) {
+  for (const cond of Object.values(where)) {
+    if (cond === null || typeof cond !== 'object' || Array.isArray(cond)) continue;
+    for (const [op, expected] of Object.entries(cond)) {
+      if (!OPS.has(op)) throw new Error(`Unknown filter operator: ${op}`);
+      if (op === 'in' && !Array.isArray(expected)) throw new Error("Filter operator 'in' needs an array");
+    }
+  }
+}
+
 function matches(obj, where) {
   if (!where) return true;
   if (typeof where !== 'object' || Array.isArray(where)) throw new Error('where must be an object');
@@ -168,6 +179,7 @@ class OntologyStore {
       for (const prop of Object.keys(where)) {
         if (prop !== def.primaryKey && !Object.hasOwn(def.properties, prop)) throw new Error(`Unknown property '${prop}' on ${type}`);
       }
+      validateConds(where);
     }
     let items = [...(this.objects.get(type)?.values() || [])].filter((o) => matches(o, where));
     if (orderBy) {
@@ -280,6 +292,7 @@ class OntologyStore {
       for (const prop of Object.keys(where)) {
         if (prop !== def.primaryKey && !Object.hasOwn(def.properties, prop)) throw new Error(`Unknown property '${prop}' on ${def.name}`);
       }
+      validateConds(where);
     }
     const all = [...(this.objects.get(m.targetObjectType)?.values() || [])].filter((o) => matches(o, where));
     const groups = new Map();
