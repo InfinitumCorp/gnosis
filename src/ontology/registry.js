@@ -144,17 +144,23 @@ class OntologyRegistry {
       if (a.fn === 'ratio') {
         const pk = this.objectTypes.get(def.targetObjectType).primaryKey;
         const ops = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'exists'];
+        // The where clause is JSON-cloned below: undefined/function/symbol values would be dropped and NaN/Infinity
+        // turned into null, silently changing what the ratio matches. Only JSON-stable scalars are accepted.
+        const jsonScalar = (v) => v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v));
         for (const [prop, cond] of Object.entries(a.where)) {
           if (prop !== pk && !Object.hasOwn(props, prop)) {
             throw new Error(`Metric ${def.name} aggregation where references unknown property '${prop}' on ${def.targetObjectType}`);
           }
           if (Array.isArray(cond)) throw new Error(`Metric ${def.name} aggregation where value for '${prop}' must be a primitive or an operator object; use { in: [...] } for a list`);
+          if (cond !== null && typeof cond !== 'object' && !jsonScalar(cond)) {
+            throw new Error(`Metric ${def.name} aggregation where value for '${prop}' must be a JSON-serializable primitive`);
+          }
           if (cond === null || typeof cond !== 'object') continue;
           for (const [op, expected] of Object.entries(cond)) {
             if (!ops.includes(op)) throw new Error(`Metric ${def.name} aggregation where uses unknown filter operator: ${op}`);
-            if ((op === 'eq' || op === 'ne') && expected !== null && typeof expected === 'object') throw new Error(`Metric ${def.name} aggregation where operator '${op}' needs a primitive value`);
+            if ((op === 'eq' || op === 'ne') && !jsonScalar(expected)) throw new Error(`Metric ${def.name} aggregation where operator '${op}' needs a primitive value`);
             if (op === 'in' && !Array.isArray(expected)) throw new Error(`Metric ${def.name} aggregation where operator 'in' needs an array`);
-            if (op === 'in' && expected.some((v) => v !== null && typeof v === 'object')) throw new Error(`Metric ${def.name} aggregation where operator 'in' needs an array of primitive values`);
+            if (op === 'in' && !expected.every(jsonScalar)) throw new Error(`Metric ${def.name} aggregation where operator 'in' needs an array of primitive values`);
             if (op === 'exists' && typeof expected !== 'boolean') throw new Error(`Metric ${def.name} aggregation where operator 'exists' needs a boolean`);
             if (op === 'contains' && !(typeof expected === 'string' || typeof expected === 'boolean' || (typeof expected === 'number' && Number.isFinite(expected)))) {
               throw new Error(`Metric ${def.name} aggregation where operator 'contains' needs a string, finite number or boolean`);
