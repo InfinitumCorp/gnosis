@@ -48,6 +48,9 @@ function validateConds(where) {
     if (cond === null || typeof cond !== 'object' || Array.isArray(cond)) continue;
     for (const [op, expected] of Object.entries(cond)) {
       if (!OPS.has(op)) throw new Error(`Unknown filter operator: ${op}`);
+      if ((op === 'eq' || op === 'ne') && expected !== null && typeof expected === 'object') {
+        throw new Error(`Filter operator '${op}' needs a primitive value`);
+      }
       if (op === 'in' && !Array.isArray(expected)) throw new Error("Filter operator 'in' needs an array");
       if (op === 'exists' && typeof expected !== 'boolean') throw new Error("Filter operator 'exists' needs a boolean");
       if (op === 'contains' && !(typeof expected === 'string' || typeof expected === 'boolean' || (typeof expected === 'number' && Number.isFinite(expected)))) {

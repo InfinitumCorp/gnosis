@@ -282,6 +282,16 @@ test('search and aggregate validate filter operators even when no object would r
   assert.throws(() => store.aggregate('avg_confidence', { where: { topic: 'zzz', confidence: { bogus: 1 } } }), /Unknown filter operator: bogus/);
 });
 
+test('eq/ne reject object operands instead of silently matching nothing', () => {
+  const { store } = fixture();
+  for (const op of ['eq', 'ne']) {
+    for (const bad of [{ a: 1 }, [1]]) {
+      assert.throws(() => store.search('Claim', { where: { topic: { [op]: bad } } }), /needs a primitive value/);
+    }
+  }
+  assert.doesNotThrow(() => store.search('Claim', { where: { topic: { eq: null } } }));
+});
+
 test('aggregate rejects non-string groupBy entries instead of coercing them to property names', () => {
   const { store } = fixture();
   assert.throws(() => store.aggregate('avg_confidence', { groupBy: [['topic']] }), /groupBy must be a property name/);
