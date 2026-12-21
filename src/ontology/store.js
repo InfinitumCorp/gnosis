@@ -73,16 +73,38 @@ class OntologyStore {
     if (unknown.length) throw new Error(`Validation failed for ${type}: unknown properties ${unknown.join(', ')}`);
   }
 
-  /** Insert or replace an object. Returns a copy of the stored instance. */
-  upsertObject(type, instance) {
+  /**
+   * Insert or replace an object. Returns a copy of the stored instance.
+   * Action-governed fields (typeDef.actionGoverned) are refused when a plain write tries to set or
+   * change them: on update an omitted governed field keeps its stored value, on create a missing
+   * governed field takes the declared default. Only runAction passes { fromAction: true }.
+   */
+  upsertObject(type, instance, opts = {}) {
     const def = this.registry.objectTypes.get(type);
     if (!def) throw new Error(`Unknown object type: ${type}`);
     if (def.deprecated) throw new Error(`Object type ${type} is deprecated; writes are refused`);
     this.registry.validateObjectInstance(type, instance);
     this._rejectUnknownProps(type, instance);
     const id = String(instance[def.primaryKey]);
-    if (!this.objects.has(type)) this.objects.set(type, new Map());
+    const existing = this.objects.get(type)?.get(id) || null;
     const stored = clone(instance);
+    if (!opts.fromAction) {
+      for (const [prop, g] of Object.entries(def.actionGoverned || {})) {
+        const hasDefault = Object.hasOwn(g, 'default');
+        if (existing) {
+          if (stored[prop] === undefined) {
+            if (existing[prop] !== undefined) stored[prop] = clone(existing[prop]);
+          } else if (JSON.stringify(stored[prop]) !== JSON.stringify(existing[prop])) {
+            throw new Error(`Property ${type}.${prop} is action-governed: change it with action ${g.actions.join(' or ')}`);
+          }
+        } else if (stored[prop] === undefined || stored[prop] === null) {
+          if (hasDefault) stored[prop] = clone(g.default);
+        } else if (!(hasDefault && JSON.stringify(stored[prop]) === JSON.stringify(g.default))) {
+          throw new Error(`Property ${type}.${prop} is action-governed: set it with action ${g.actions.join(' or ')}`);
+        }
+      }
+    }
+    if (!this.objects.has(type)) this.objects.set(type, new Map());
     this.objects.get(type).set(id, stored);
     return clone(stored);
   }

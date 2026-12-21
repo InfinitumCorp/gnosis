@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { OntologyRegistry } from '../src/ontology/registry.js';
+import { GnosisOntology } from '../src/ontology/gnosis.js';
+import { callOntologyTool } from '../src/ontology/api.js';
+
+const editor = { user: { id: 'e1', roles: ['editor'] } };
+const reviewer = { user: { id: 'r1', roles: ['reviewer'] } };
+
+test('registry validates actionGoverned declarations', () => {
+  const r = new OntologyRegistry();
+  const base = { name: 'T', primaryKey: 'id', properties: { id: 'string', s: 'string' } };
+  assert.throws(() => r.registerObjectType({ ...base, actionGoverned: { nope: 'act' } }), /unknown property 'nope'/);
+  assert.throws(() => r.registerObjectType({ ...base, actionGoverned: { id: 'act' } }), /primary key/);
+  assert.throws(() => r.registerObjectType({ ...base, actionGoverned: { s: '' } }), /needs an action name/);
+  assert.throws(() => r.registerObjectType({ ...base, actionGoverned: { s: { action: 'act', default: 5 } } }), /must be a string/);
+  assert.throws(() => r.registerObjectType({ ...base, actionGoverned: [] }), /actionGoverned must be an object/);
+  const rec = r.registerObjectType({ ...base, actionGoverned: { s: { actions: ['a', 'b'], default: 'x' } } });
+  assert.deepEqual(rec.actionGoverned.s, { actions: ['a', 'b'], default: 'x' });
+});
+
+test('Claim action-governed fields cannot be set or changed through upsert', async () => {
+  const onto = new GnosisOntology();
+  onto.upsert('Source', { id: 's1', title: 'RFC 7208' });
+  onto.upsert('Claim', { id: 'c1', text: 'SPF lives in DNS' });
+  assert.equal(onto.store.getObject('Claim', 'c1').status, 'unverified');
+  assert.throws(() => onto.upsert('Claim', { id: 'c2', text: 't', status: 'supported' }), /action-governed/);
+  assert.throws(() => onto.upsert('Claim', { id: 'c2', text: 't', verifiedBy: 'me' }), /action-governed/);
+  assert.throws(() => onto.upsert('Claim', { id: 'c2', text: 't', flagReason: 'because' }), /action-governed/);
+  assert.throws(() => onto.upsert('Claim', { id: 'c1', text: 'SPF lives in DNS', status: 'refuted' }), /action-governed/);
+  // Sending the default status is harmless, and an omitted governed field keeps its stored value.
+  assert.equal(onto.upsert('Claim', { id: 'c1', text: 'SPF lives in DNS TXT', status: 'unverified' }).status, 'unverified');
+
+  onto.link('supported_by', 'c1', 's1');
+  await onto.runAction('verify_claim', 'c1', { verdict: 'supported' }, { user: { id: 'r1', roles: ['reviewer'] } });
+  const verified = onto.store.getObject('Claim', 'c1');
+  assert.equal(verified.status, 'supported');
+  assert.equal(verified.verifiedBy, 'r1');
+
+  // A plain rewrite of the text keeps status, verifiedBy and verifiedAt.
+  const after = onto.upsert('Claim', { id: 'c1', text: 'SPF records live in DNS TXT' });
+  assert.equal(after.text, 'SPF records live in DNS TXT');
+  assert.equal(after.status, 'supported');
+  assert.equal(after.verifiedBy, 'r1');
+  assert.equal(after.verifiedAt, verified.verifiedAt);
+  assert.throws(() => onto.upsert('Claim', { id: 'c1', text: 'x', status: 'refuted' }), /action-governed/);
+});
+
+test('the store itself enforces action-governed fields; only action writes bypass', () => {
+  const onto = new GnosisOntology();
+  const s = onto.store;
+  s.upsertObject('Claim', { id: 'c1', text: 't' });
+  assert.equal(s.getObject('Claim', 'c1').status, 'unverified');
+  assert.throws(() => s.upsertObject('Claim', { id: 'c1', text: 't', status: 'supported' }), /action-governed/);
+  assert.equal(s.upsertObject('Claim', { id: 'c1', text: 't', status: 'supported' }, { fromAction: true }).status, 'supported');
+  assert.throws(() => onto.upsert('Concept', { id: 'x', name: 'X', relatedConceptIds: ['y'] }), /action-governed/);
+});
+
+test('agents cannot bypass verify_claim or link_concept through ontology_upsert', async () => {
+  const onto = new GnosisOntology();
+  const up = (type, object) => callOntologyTool(onto, 'ontology_upsert', { type, object }, editor);
+  await up('Source', { id: 's1', title: 'RFC 7208' });
+  await up('Claim', { id: 'c1', text: 'SPF lives in DNS' });
+  await up('Claim', { id: 'c2', text: 'SPF allows unlimited lookups' });
+  await up('Concept', { id: 'spf', name: 'SPF' });
+  await up('Concept', { id: 'dmarc', name: 'DMARC' });
+  await callOntologyTool(onto, 'ontology_link', { linkType: 'supported_by', sourceId: 'c1', targetId: 's1' }, editor);
+
+  const denied = await up('Claim', { id: 'c1', text: 'SPF lives in DNS', status: 'supported' }).then(() => null, (e) => e);
+  assert.equal(denied.status, 400);
+  assert.match(denied.message, /action-governed/);
+  assert.equal(onto.store.getObject('Claim', 'c1').status, 'unverified');
+
+  const dry = await callOntologyTool(onto, 'ontology_action', { action: 'verify_claim', id: 'c1', params: { verdict: 'supported' }, dryRun: true }, reviewer);
+  assert.equal(dry.result.after.status, 'supported');
+  assert.equal(onto.store.getObject('Claim', 'c1').status, 'unverified');
+  const real = await callOntologyTool(onto, 'ontology_action', { action: 'verify_claim', id: 'c1', params: { verdict: 'supported' } }, reviewer);
+  assert.equal(real.result.object.status, 'supported');
+
+  const deniedConcept = await up('Concept', { id: 'spf', name: 'SPF', relatedConceptIds: ['dmarc'] }).then(() => null, (e) => e);
+  assert.equal(deniedConcept.status, 400);
+  const linked = await callOntologyTool(onto, 'ontology_action', { action: 'link_concept', id: 'spf', params: { relatedConceptId: 'dmarc' } }, editor);
+  assert.deepEqual(linked.result.object.relatedConceptIds, ['dmarc']);
+
+  // flag_contradiction is the other action allowed to change status.
+  const flagged = await callOntologyTool(onto, 'ontology_action', { action: 'flag_contradiction', id: 'c2', params: { otherClaimId: 'c1', reason: 'RFC 7208 limits lookups' } }, editor);
+  assert.equal(flagged.result.object.status, 'contested');
+});

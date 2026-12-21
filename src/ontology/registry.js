@@ -20,6 +20,7 @@ class OntologyRegistry {
    * @param {Object} [def.metadata={}] - Tags and metadata
    * @param {boolean} [def.deprecated=false] - Deprecation flag
    * @param {Object} [def.columnPolicies] - Column-level read policies: { property: { roles: [...] } }
+   * @param {Object} [def.actionGoverned] - Fields only an ontology action may change: { property: 'actionName' | { action | actions: [...], default } }
    */
   registerObjectType(def) {
     if (!def || typeof def.name !== 'string' || !def.name.trim()) {
@@ -48,6 +49,30 @@ class OntologyRegistry {
       }
     }
 
+    const actionGoverned = {};
+    if (def.actionGoverned !== undefined) {
+      if (!def.actionGoverned || typeof def.actionGoverned !== 'object' || Array.isArray(def.actionGoverned)) {
+        throw new Error(`Object type ${def.name}: actionGoverned must be an object`);
+      }
+      for (const [prop, spec] of Object.entries(def.actionGoverned)) {
+        if (!Object.hasOwn(def.properties, prop)) throw new Error(`Object type ${def.name}: action-governed field for unknown property '${prop}'`);
+        if (prop === def.primaryKey) throw new Error(`Object type ${def.name}: the primary key '${prop}' cannot be action-governed`);
+        const specObj = spec && typeof spec === 'object' ? spec : { action: spec };
+        const rawActions = Array.isArray(specObj.actions) ? specObj.actions : [specObj.action];
+        if (!rawActions.length || !rawActions.every((a) => typeof a === 'string' && a.trim())) {
+          throw new Error(`Object type ${def.name}: action-governed field '${prop}' needs an action name`);
+        }
+        const entry = { actions: [...new Set(rawActions.map((a) => a.trim()))] };
+        if (Object.hasOwn(specObj, 'default')) {
+          const expected = def.properties[prop];
+          const dflt = specObj.default;
+          if (dflt !== null && typeof dflt !== expected) throw new Error(`Object type ${def.name}: default for '${prop}' must be a ${expected}`);
+          entry.default = dflt;
+        }
+        actionGoverned[prop] = entry;
+      }
+    }
+
     const existing = this.objectTypes.get(def.name);
     const version = existing ? existing.version + 1 : (def.version || 1);
 
@@ -59,6 +84,7 @@ class OntologyRegistry {
       metadata: { ...(def.metadata || {}) },
       deprecated: !!def.deprecated,
       columnPolicies,
+      actionGoverned,
       updatedAt: new Date().toISOString()
     };
 

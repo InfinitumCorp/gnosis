@@ -116,6 +116,26 @@ If the audit entry cannot be written, the call fails; a change is never kept wit
 Direct writes through the agent surface (`ontology_upsert`, `ontology_link`) need the `editor` or
 `admin` role; denied attempts are audited too.
 
+### Action-governed fields
+
+A property an action is responsible for can be declared `actionGoverned` on its object type:
+`{ property: 'actionName' | { action | actions: [...], default } }`. The registry rejects unknown
+properties, the primary key, an empty action list, or a default whose type does not match the
+property. `OntologyStore.upsertObject` then enforces it on every plain write (including
+`ontology_upsert`):
+
+- **Create**: the field must be absent (it takes the declared `default`, if any) or equal to the
+  default. Any other value is refused (`Property <Type>.<property> is action-governed: ...`).
+- **Update**: a changed value is refused; an omitted field keeps its stored value, so a plain
+  rewrite of the other properties never wipes an action's result.
+- Only the action pipeline (`runAction` -> `upsertObject(..., { fromAction: true })`) may change
+  the field.
+
+Gnosis declares: `Claim.status` (`verify_claim`, `flag_contradiction`; default `unverified`),
+`Claim.verifiedBy` and `Claim.verifiedAt` (`verify_claim`), `Claim.contradicts` and
+`Claim.flagReason` (`flag_contradiction`), and `Concept.relatedConceptIds` (`link_concept`). An
+editor can no longer mark a claim supported, or link concepts, by writing the object directly.
+
 ### Column-level read policies
 
 An object type can restrict individual properties to some roles:
