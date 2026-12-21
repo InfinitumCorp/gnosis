@@ -138,6 +138,9 @@ class OntologyRegistry {
           throw new Error(`Metric ${def.name} aggregation ${a.fn} needs a number property of ${def.targetObjectType}`);
         }
       }
+      if (a.fn !== 'ratio' && a.where !== undefined) {
+        throw new Error(`Metric ${def.name} aggregation ${a.fn} does not support where; only ratio uses it`);
+      }
       if (a.fn === 'ratio' && (!a.where || typeof a.where !== 'object' || Array.isArray(a.where))) {
         throw new Error(`Metric ${def.name} aggregation ratio needs a where object`);
       }
