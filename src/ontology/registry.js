@@ -141,6 +141,9 @@ class OntologyRegistry {
       if (a.fn === 'ratio' && (!a.where || typeof a.where !== 'object' || Array.isArray(a.where))) {
         throw new Error(`Metric ${def.name} aggregation ratio needs a where object`);
       }
+      if (a.fn === 'ratio' && Object.keys(a.where).length === 0) {
+        throw new Error(`Metric ${def.name} aggregation ratio where object is empty and would match every object`);
+      }
       if (a.fn === 'ratio') {
         const pk = this.objectTypes.get(def.targetObjectType).primaryKey;
         const ops = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'exists'];
