@@ -86,3 +86,17 @@ test('agents cannot bypass verify_claim or link_concept through ontology_upsert'
   const flagged = await callOntologyTool(onto, 'ontology_action', { action: 'flag_contradiction', id: 'c2', params: { otherClaimId: 'c1', reason: 'RFC 7208 limits lookups' } }, editor);
   assert.equal(flagged.result.object.status, 'contested');
 });
+
+test('every actionGoverned action in the Gnosis ontology is a registered action type targeting that object type', () => {
+  const onto = new GnosisOntology();
+  for (const [typeName, def] of onto.registry.objectTypes) {
+    for (const [prop, g] of Object.entries(def.actionGoverned || {})) {
+      const names = g.actions || [g.action];
+      for (const n of names) {
+        const at = onto.actions.actionTypes.get(n);
+        assert.ok(at, `${typeName}.${prop} names unregistered action ${n}`);
+        assert.equal(at.targetObjectType, typeName, `${n} must target ${typeName} to govern ${prop}`);
+      }
+    }
+  }
+});
