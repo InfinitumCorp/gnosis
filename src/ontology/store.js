@@ -298,8 +298,8 @@ class OntologyStore {
         if (nums.length) {
           if (fn === 'sum') value = nums.reduce((a, b) => a + b, 0);
           else if (fn === 'avg') value = nums.reduce((a, b) => a + b, 0) / nums.length;
-          else if (fn === 'min') value = Math.min(...nums);
-          else if (fn === 'max') value = Math.max(...nums);
+          else if (fn === 'min') value = nums.reduce((a, b) => (b < a ? b : a));
+          else if (fn === 'max') value = nums.reduce((a, b) => (b > a ? b : a));
         } else if (fn === 'sum') value = 0;
       }
       out.push({ group, value, count: rows.length });

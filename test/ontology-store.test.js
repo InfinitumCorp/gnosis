@@ -145,6 +145,15 @@ test('OntologyStore: group-by aggregation over governed metrics only', () => {
   }), /aggregation.fn must be one of/);
 });
 
+test('OntologyStore: min/max aggregation handles groups too large for argument spreading', () => {
+  const { reg, store } = fixture();
+  reg.registerMetric({ name: 'min_conf', targetObjectType: 'Claim', canonicalComputation: 'min', aggregation: { fn: 'min', property: 'confidence' } });
+  reg.registerMetric({ name: 'max_conf', targetObjectType: 'Claim', canonicalComputation: 'max', aggregation: { fn: 'max', property: 'confidence' } });
+  for (let i = 0; i < 200000; i++) store.objects.get('Claim').set(`b${i}`, { id: `b${i}`, confidence: 0.5 });
+  assert.strictEqual(store.aggregate('min_conf')[0].value, 0.5);
+  assert.strictEqual(store.aggregate('max_conf')[0].value, 0.9);
+});
+
 test('OntologyStore: persistence round-trip through a JSON file', async () => {
   const { reg, store } = fixture();
   store.addLink('supported_by', 'c1', 's1');
