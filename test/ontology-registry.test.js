@@ -130,3 +130,10 @@ test('OntologyRegistry: rejects unsupported property types at registration', () 
   assert.throws(() => reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: { id: 'string', n: null } }), /unsupported type 'null'/);
   assert.strictEqual(reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: { id: 'string', a: 'array', o: 'object', b: 'boolean', n: 'number' } }).version, 1);
 });
+
+test('OntologyRegistry: object-typed property rejects arrays', () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: { id: 'string', o: 'object' } });
+  assert.strictEqual(reg.validateObjectInstance('T', { id: 'a', o: { x: 1 } }), true);
+  assert.throws(() => reg.validateObjectInstance('T', { id: 'a', o: [1] }), /expected object, got array/);
+});

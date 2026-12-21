@@ -237,7 +237,9 @@ class OntologyRegistry {
           errors.push(`Property '${propName}' expected array, got ${actual}`);
         } else if (expectedType === 'number' && actual === 'number' && !Number.isFinite(val)) {
           errors.push(`Property '${propName}' must be a finite number`);
-        } else if (expectedType !== 'array' && actual !== expectedType) {
+        } else if (expectedType === 'object' && (actual !== 'object' || Array.isArray(val))) {
+          errors.push(`Property '${propName}' expected object, got ${Array.isArray(val) ? 'array' : actual}`);
+        } else if (expectedType !== 'array' && expectedType !== 'object' && actual !== expectedType) {
           errors.push(`Property '${propName}' expected ${expectedType}, got ${actual}`);
         }
       }
