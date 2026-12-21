@@ -336,3 +336,9 @@ test("filter operator 'contains' rejects object/null operands instead of silentl
   }
   assert.equal(store.search('Claim', { where: { tags: { contains: 'web' } } }).total, 1);
 });
+
+test('a bare array filter value is rejected instead of silently matching nothing', () => {
+  const { store } = fixture();
+  assert.throws(() => store.search('Claim', { where: { topic: ['tls', 'mail'] } }), /use \{ in: \[\.\.\.\] \}/);
+  assert.doesNotThrow(() => store.search('Claim', { where: { topic: { in: ['tls', 'mail'] } } }));
+});

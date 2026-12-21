@@ -45,7 +45,8 @@ function matchOne(actual, cond) {
 /** Validate filter operators eagerly so bad filters fail even on empty sets or after an early mismatch. */
 function validateConds(where) {
   for (const cond of Object.values(where)) {
-    if (cond === null || typeof cond !== 'object' || Array.isArray(cond)) continue;
+    if (Array.isArray(cond)) throw new Error("Filter value must be a primitive or an operator object; use { in: [...] } for a list");
+    if (cond === null || typeof cond !== 'object') continue;
     for (const [op, expected] of Object.entries(cond)) {
       if (!OPS.has(op)) throw new Error(`Unknown filter operator: ${op}`);
       if ((op === 'eq' || op === 'ne') && expected !== null && typeof expected === 'object') {
