@@ -148,10 +148,13 @@ class OntologyRegistry {
           if (prop !== pk && !Object.hasOwn(props, prop)) {
             throw new Error(`Metric ${def.name} aggregation where references unknown property '${prop}' on ${def.targetObjectType}`);
           }
-          if (cond === null || typeof cond !== 'object' || Array.isArray(cond)) continue;
+          if (Array.isArray(cond)) throw new Error(`Metric ${def.name} aggregation where value for '${prop}' must be a primitive or an operator object; use { in: [...] } for a list`);
+          if (cond === null || typeof cond !== 'object') continue;
           for (const [op, expected] of Object.entries(cond)) {
             if (!ops.includes(op)) throw new Error(`Metric ${def.name} aggregation where uses unknown filter operator: ${op}`);
+            if ((op === 'eq' || op === 'ne') && expected !== null && typeof expected === 'object') throw new Error(`Metric ${def.name} aggregation where operator '${op}' needs a primitive value`);
             if (op === 'in' && !Array.isArray(expected)) throw new Error(`Metric ${def.name} aggregation where operator 'in' needs an array`);
+            if (op === 'in' && expected.some((v) => v !== null && typeof v === 'object')) throw new Error(`Metric ${def.name} aggregation where operator 'in' needs an array of primitive values`);
             if (op === 'exists' && typeof expected !== 'boolean') throw new Error(`Metric ${def.name} aggregation where operator 'exists' needs a boolean`);
             if (op === 'contains' && !(typeof expected === 'string' || typeof expected === 'boolean' || (typeof expected === 'number' && Number.isFinite(expected)))) {
               throw new Error(`Metric ${def.name} aggregation where operator 'contains' needs a string, finite number or boolean`);

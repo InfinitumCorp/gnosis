@@ -90,6 +90,9 @@ test('OntologyRegistry: ratio metric where is validated at registration', () => 
   assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { id: { contains: {} } } } }), /'contains' needs/);
   assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { score: { gt: null } } } }), /'gt' needs a finite number or a string/);
   assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { score: { lt: NaN } } } }), /'lt' needs a finite number or a string/);
+  assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { score: [1, 2] } } }), /use \{ in: \[\.\.\.\] \}/);
+  assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { score: { eq: {} } } } }), /'eq' needs a primitive value/);
+  assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { score: { in: [{}] } } } }), /array of primitive values/);
   const ok = reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { open: true, score: { gte: 5 } } } });
   assert.strictEqual(ok.aggregation.fn, 'ratio');
 });
