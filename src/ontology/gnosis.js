@@ -29,6 +29,7 @@ function defineTypes(registry) {
   registry.registerObjectType({
     name: 'Concept', primaryKey: 'id',
     properties: { id: 'string', name: 'string', definition: 'string', tags: 'array', relatedConceptIds: 'array' },
+    actionGoverned: { relatedConceptIds: { action: 'link_concept' } },
     metadata: tag('knowledge', { description: 'A named concept defined by one or more documents' })
   });
   registry.registerObjectType({
@@ -39,6 +40,14 @@ function defineTypes(registry) {
     },
     // verifiedBy is the reviewer's account id: only reviewers and admins may read it.
     columnPolicies: { verifiedBy: { roles: ['reviewer', 'admin'] } },
+    // These fields change only through governed actions, never through ontology_upsert.
+    actionGoverned: {
+      status: { actions: ['verify_claim', 'flag_contradiction'], default: 'unverified' },
+      verifiedBy: { action: 'verify_claim' },
+      verifiedAt: { action: 'verify_claim' },
+      contradicts: { action: 'flag_contradiction' },
+      flagReason: { action: 'flag_contradiction' }
+    },
     metadata: tag('knowledge', { description: 'A checkable statement', derived: DERIVED.Claim, statuses: CLAIM_STATUSES })
   });
   registry.registerObjectType({
@@ -176,8 +185,8 @@ export class GnosisOntology {
   upsert(type, instance) {
     const clean = { ...instance };
     for (const f of DERIVED[type] || []) delete clean[f];
-    if (type === 'Claim' && clean.status === undefined) clean.status = 'unverified';
-    if (type === 'Claim' && !CLAIM_STATUSES.includes(clean.status)) {
+    // status is action-governed; the store applies the 'unverified' default on create.
+    if (type === 'Claim' && clean.status !== undefined && !CLAIM_STATUSES.includes(clean.status)) {
       throw new Error(`Claim status must be one of ${CLAIM_STATUSES.join(', ')}`);
     }
     this.store.upsertObject(type, clean);
@@ -221,7 +230,7 @@ export class GnosisOntology {
       return { dryRun: true, action: actionName, target: { type: def.targetObjectType, id: String(id) },
         before: result.previousState, after: result.newState, plannedLinks: effects.map((e) => e.addLink) };
     }
-    this.store.upsertObject(def.targetObjectType, result.instance);
+    this.store.upsertObject(def.targetObjectType, result.instance, { fromAction: true });
     for (const e of effects) if (e.addLink) this.store.addLink(...e.addLink);
     this.refreshDerived();
     return { dryRun: false, action: actionName, target: { type: def.targetObjectType, id: String(id) },
@@ -233,6 +242,7 @@ export class GnosisOntology {
     const r = this.registry;
     return {
       objectTypes: [...r.objectTypes.values()],
+      schemaHistory: Object.fromEntries([...r.objectTypes.keys()].map((n) => [n, r.getSchemaHistory(n)])),
       linkTypes: [...r.linkTypes.values()],
       metrics: [...r.metricDefinitions.values()],
       actions: [...this.actions.actionTypes.values()].map((a) => ({

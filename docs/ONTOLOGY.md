@@ -22,7 +22,7 @@ Code lives in `src/ontology/`:
 An object type has a `name`, a `primaryKey`, typed `properties` (`string`, `number`, `boolean`,
 `object`, `array`), a schema `version`, `metadata` (tags, description), optional `columnPolicies`
 (column-level read policies, see section 3) and a `deprecated` flag. Writes to a deprecated type are refused.
-Registering a type again with the same name bumps its version (`v1 -> v2`); every saved snapshot
+Registering a type again with the same name bumps its version (`v1 -> v2`) and appends a change record (added, removed and retyped properties, deprecation flips) readable with `registry.getSchemaHistory(name)`; every saved snapshot
 records the schema version of each type it was written under. Writes are validated against the schema: the primary key
 must be present, property types must match, and properties the type does not declare are rejected
 (checked with `Object.hasOwn`, so inherited names such as `__proto__` or `constructor` never pass).
@@ -60,7 +60,11 @@ enforces cardinality, rejects duplicate links and removes links when an object i
 A metric has a `name`, a `targetObjectType`, a `unit`, a human-readable `canonicalComputation` and a
 machine `aggregation` `{ fn, property?, where? }` where `fn` is `count`, `sum`, `avg`, `min`, `max` or
 `ratio` (share of objects matching `where`). The registry checks on registration that `sum/avg/min/max`
-point at a number property. Callers can filter and group a metric but can never change its formula.
+point at a number property, that `ratio` has a non-empty `where`, and that `where` only names known
+properties with JSON-serializable values. Operator objects accept `eq`, `ne`, `gt`, `gte`, `lt`, `lte`
+(number or string), `in` (array of primitives), `contains` (string, finite number or boolean) and `exists`
+(boolean); an empty operator object or an unknown operator is refused, because it would silently match every
+object. Callers can filter and group a metric but can never change its formula.
 
 | Metric | On | Canonical computation |
 | --- | --- | --- |
@@ -115,6 +119,26 @@ If the audit entry cannot be written, the call fails; a change is never kept wit
 
 Direct writes through the agent surface (`ontology_upsert`, `ontology_link`) need the `editor` or
 `admin` role; denied attempts are audited too.
+
+### Action-governed fields
+
+A property an action is responsible for can be declared `actionGoverned` on its object type:
+`{ property: 'actionName' | { action | actions: [...], default } }`. The registry rejects unknown
+properties, the primary key, an empty action list, or a default whose type does not match the
+property. `OntologyStore.upsertObject` then enforces it on every plain write (including
+`ontology_upsert`):
+
+- **Create**: the field must be absent (it takes the declared `default`, if any) or equal to the
+  default. Any other value is refused (`Property <Type>.<property> is action-governed: ...`).
+- **Update**: a changed value is refused; an omitted field keeps its stored value, so a plain
+  rewrite of the other properties never wipes an action's result.
+- Only the action pipeline (`runAction` -> `upsertObject(..., { fromAction: true })`) may change
+  the field.
+
+Gnosis declares: `Claim.status` (`verify_claim`, `flag_contradiction`; default `unverified`),
+`Claim.verifiedBy` and `Claim.verifiedAt` (`verify_claim`), `Claim.contradicts` and
+`Claim.flagReason` (`flag_contradiction`), and `Concept.relatedConceptIds` (`link_concept`). An
+editor can no longer mark a claim supported, or link concepts, by writing the object directly.
 
 ### Column-level read policies
 
@@ -218,7 +242,9 @@ All Gnosis definitions are in `src/ontology/gnosis.js`:
 - **New action**: `actions.registerActionType(...)` in `defineActions` with parameters, a policy, a
   pre-condition and a handler. Return link side effects from the map at the end of `defineActions`.
 - **Restricting a property**: add `columnPolicies: { <property>: { roles: [...] } }` to its type.
-- **Changing a type**: re-register it; the version is bumped. Existing data is re-validated on load,
+- **Changing a type**: re-register it; the version is bumped and `registry.getSchemaHistory(type)` (also
+  returned as `schemaHistory` by `ontology_describe`) records the version, time and added, removed or retyped
+  properties and deprecation flips. Existing data is re-validated on load,
   so add new properties rather than changing the type of existing ones.
 
 Agent tools, enums and the HTTP routes pick up new definitions automatically. Add tests under

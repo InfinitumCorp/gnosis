@@ -165,6 +165,7 @@ test('HTTP: /api/ontology, /api/ontology/tools and POST /api/ontology/call throu
   try {
     const model = await (await fetch(`${base}/api/ontology`)).json();
     assert.deepEqual(model.objectTypes.map((t) => t.name).sort(), ['Answer', 'Claim', 'Concept', 'Document', 'Question', 'Source']);
+    for (const t of model.objectTypes) assert.equal(model.schemaHistory[t.name].at(-1).version, t.version);
     const { tools } = await (await fetch(`${base}/api/ontology/tools`)).json();
     assert.ok(tools.some((t) => t.name === 'ontology_action'));
 

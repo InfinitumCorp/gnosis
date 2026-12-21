@@ -8,6 +8,13 @@ class OntologyRegistry {
     this.objectTypes = new Map();
     this.linkTypes = new Map();
     this.metricDefinitions = new Map();
+    /** @type {Map<string, Array<object>>} per object type: one entry per registration (version, time, what changed) */
+    this.schemaHistory = new Map();
+  }
+
+  /** Recorded schema changes for an object type, oldest first (copies). */
+  getSchemaHistory(typeName) {
+    return (this.schemaHistory.get(typeName) || []).map((e) => JSON.parse(JSON.stringify(e)));
   }
 
   /**
@@ -20,6 +27,7 @@ class OntologyRegistry {
    * @param {Object} [def.metadata={}] - Tags and metadata
    * @param {boolean} [def.deprecated=false] - Deprecation flag
    * @param {Object} [def.columnPolicies] - Column-level read policies: { property: { roles: [...] } }
+   * @param {Object} [def.actionGoverned] - Fields only an ontology action may change: { property: 'actionName' | { action | actions: [...], default } }
    */
   registerObjectType(def) {
     if (!def || typeof def.name !== 'string' || !def.name.trim()) {
@@ -63,6 +71,30 @@ class OntologyRegistry {
       }
     }
 
+    const actionGoverned = {};
+    if (def.actionGoverned !== undefined) {
+      if (!def.actionGoverned || typeof def.actionGoverned !== 'object' || Array.isArray(def.actionGoverned)) {
+        throw new Error(`Object type ${def.name}: actionGoverned must be an object`);
+      }
+      for (const [prop, spec] of Object.entries(def.actionGoverned)) {
+        if (!Object.hasOwn(def.properties, prop)) throw new Error(`Object type ${def.name}: action-governed field for unknown property '${prop}'`);
+        if (prop === def.primaryKey) throw new Error(`Object type ${def.name}: the primary key '${prop}' cannot be action-governed`);
+        const specObj = spec && typeof spec === 'object' ? spec : { action: spec };
+        const rawActions = Array.isArray(specObj.actions) ? specObj.actions : [specObj.action];
+        if (!rawActions.length || !rawActions.every((a) => typeof a === 'string' && a.trim())) {
+          throw new Error(`Object type ${def.name}: action-governed field '${prop}' needs an action name`);
+        }
+        const entry = { actions: [...new Set(rawActions.map((a) => a.trim()))] };
+        if (Object.hasOwn(specObj, 'default')) {
+          const expected = def.properties[prop];
+          const dflt = specObj.default;
+          if (dflt !== null && typeof dflt !== expected) throw new Error(`Object type ${def.name}: default for '${prop}' must be a ${expected}`);
+          entry.default = dflt;
+        }
+        actionGoverned[prop] = entry;
+      }
+    }
+
     const existing = this.objectTypes.get(def.name.trim());
     const version = existing ? existing.version + 1 : (def.version || 1);
 
@@ -74,9 +106,24 @@ class OntologyRegistry {
       metadata: { ...(def.metadata || {}) },
       deprecated: !!def.deprecated,
       columnPolicies,
+      actionGoverned,
       updatedAt: new Date().toISOString()
     };
 
+    const prev = existing || null;
+    const prevProps = prev ? prev.properties : {};
+    const change = {
+      version,
+      at: record.updatedAt,
+      kind: prev ? 'updated' : 'created',
+      addedProperties: Object.keys(record.properties).filter((k) => !Object.hasOwn(prevProps, k)),
+      removedProperties: Object.keys(prevProps).filter((k) => !Object.hasOwn(record.properties, k)),
+      retypedProperties: Object.keys(record.properties).filter((k) => Object.hasOwn(prevProps, k) && prevProps[k] !== record.properties[k]),
+      deprecationChanged: prev ? prev.deprecated !== record.deprecated : record.deprecated
+    };
+    const hist = this.schemaHistory.get(record.name) || [];
+    hist.push(change);
+    this.schemaHistory.set(record.name, hist);
     this.objectTypes.set(record.name, record);
     return record;
   }
