@@ -230,10 +230,15 @@ class OntologyStore {
   paths(fromType, fromId, toType, toId, { maxDepth = 3, maxPaths = 50, linkTypes } = {}) {
     if (!this.getObject(fromType, fromId)) throw new Error(`Object ${fromType}:${fromId} does not exist`);
     if (!this.getObject(toType, toId)) throw new Error(`Object ${toType}:${toId} does not exist`);
-    const depth = Math.max(1, Math.min(Number.isInteger(maxDepth) ? maxDepth : 3, MAX_DEPTH_LIMIT));
+    if (!Number.isInteger(maxDepth) || maxDepth < 1) throw new Error('maxDepth must be a positive integer');
+    if (!Number.isInteger(maxPaths) || maxPaths < 0) throw new Error('maxPaths must be a non-negative integer');
+    if (linkTypes !== undefined && (!Array.isArray(linkTypes) || linkTypes.some((t) => typeof t !== 'string'))) {
+      throw new Error('linkTypes must be an array of link type names');
+    }
+    const depth = Math.min(maxDepth, MAX_DEPTH_LIMIT);
     const start = key(fromType, String(fromId));
     const goal = key(toType, String(toId));
-    const allowed = Array.isArray(linkTypes) ? new Set(linkTypes) : null;
+    const allowed = linkTypes ? new Set(linkTypes) : null;
     const found = [];
     let frontier = [{ nodes: [start], hops: [] }];
     for (let d = 0; d < depth && frontier.length && found.length < maxPaths; d++) {

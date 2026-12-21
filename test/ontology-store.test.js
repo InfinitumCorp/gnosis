@@ -194,3 +194,16 @@ test('OntologyStore: search rejects invalid limit/offset', () => {
   }
   assert.equal(store.search('Claim', { limit: 5000 }).items.length, 3);
 });
+
+test('OntologyStore.paths: rejects invalid maxDepth/maxPaths/linkTypes', () => {
+  const { store } = fixture();
+  for (const bad of [0, -1, 1.5, NaN, '3']) {
+    assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: bad }), /maxDepth/);
+  }
+  for (const bad of [-1, 2.5, NaN, '5']) {
+    assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: bad }), /maxPaths/);
+  }
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: 'related_to' }), /linkTypes/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: [1] }), /linkTypes/);
+  assert.deepStrictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 0 }), []);
+});
