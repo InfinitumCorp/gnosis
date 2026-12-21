@@ -347,6 +347,9 @@ class OntologyStore {
       if (!l.source.startsWith(`${lt.sourceType}:`) || !l.target.startsWith(`${lt.targetType}:`)) {
         throw new Error(`Link ${l.id} endpoints do not match link type ${l.linkType}`);
       }
+      if (l.createdAt !== undefined && l.createdAt !== null && (typeof l.createdAt !== 'string' || Number.isNaN(Date.parse(l.createdAt)))) {
+        throw new Error(`Snapshot link ${l.linkType} ${l.source} -> ${l.target} has an invalid createdAt`);
+      }
       const added = fresh.addLink(l.linkType, s, t);
       if (l.createdAt) fresh.links.get(added.id).createdAt = l.createdAt;
     }

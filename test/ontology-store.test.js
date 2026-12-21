@@ -197,6 +197,19 @@ test('loadJSON rejects malformed snapshot containers and link entries', () => {
   }
 });
 
+test('loadJSON rejects a link with a non-date createdAt', () => {
+  const { store } = fixture();
+  store.upsertObject('Claim', { id: 'c1', text: 't' });
+  store.upsertObject('Source', { id: 's1', url: 'u' });
+  const snap = store.toJSON();
+  for (const bad of [5, 'not-a-date', {}]) {
+    const l = { linkType: 'supported_by', source: 'Claim:c1', target: 'Source:s1', createdAt: bad };
+    assert.throws(() => store.loadJSON({ ...snap, links: [l] }), /invalid createdAt/);
+  }
+  const ok = { linkType: 'supported_by', source: 'Claim:c1', target: 'Source:s1', createdAt: '2026-01-01T00:00:00.000Z' };
+  store.loadJSON({ ...snap, links: [ok] });
+});
+
 test('OntologyStore: search rejects invalid limit/offset', () => {
   const { store } = fixture();
   for (const bad of [{ limit: -1 }, { limit: 2.5 }, { limit: '5' }, { limit: null }, { offset: -1 }, { offset: 1.5 }, { offset: '1' }]) {
