@@ -342,3 +342,9 @@ test('a bare array filter value is rejected instead of silently matching nothing
   assert.throws(() => store.search('Claim', { where: { topic: ['tls', 'mail'] } }), /use \{ in: \[\.\.\.\] \}/);
   assert.doesNotThrow(() => store.search('Claim', { where: { topic: { in: ['tls', 'mail'] } } }));
 });
+
+test('OntologyStore.paths: maxPaths is capped at 50', () => {
+  const { store } = fixture();
+  const res = store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 100000 });
+  assert.ok(res.length <= 50);
+});
