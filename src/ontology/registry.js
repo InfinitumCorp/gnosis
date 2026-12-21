@@ -32,6 +32,10 @@ class OntologyRegistry {
       throw new Error(`Object type ${def.name} must specify a properties object`);
     }
 
+    if (Array.isArray(def.properties) || !Object.hasOwn(def.properties, def.primaryKey)) {
+      throw new Error(`Object type ${def.name}: primaryKey '${def.primaryKey}' must be one of its properties`);
+    }
+
     const columnPolicies = {};
     if (def.columnPolicies !== undefined) {
       if (!def.columnPolicies || typeof def.columnPolicies !== 'object' || Array.isArray(def.columnPolicies)) {
@@ -48,7 +52,7 @@ class OntologyRegistry {
       }
     }
 
-    const existing = this.objectTypes.get(def.name);
+    const existing = this.objectTypes.get(def.name.trim());
     const version = existing ? existing.version + 1 : (def.version || 1);
 
     const record = {

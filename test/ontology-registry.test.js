@@ -115,3 +115,11 @@ test('OntologyRegistry: rejects non-finite numbers and array instances', () => {
   assert.throws(() => reg.validateObjectInstance('Doc', [{ id: 'a' }]), /must be an object/);
   assert.strictEqual(reg.validateObjectInstance('Doc', { id: 'a', n: 1.5 }), true);
 });
+
+test('OntologyRegistry: primaryKey must be a declared property and re-registration ignores name padding', () => {
+  const reg = new OntologyRegistry();
+  assert.throws(() => reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: { title: 'string' } }), /primaryKey 'id' must be one of its properties/);
+  assert.throws(() => reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: [] }), /must be one of its properties/);
+  assert.strictEqual(reg.registerObjectType({ name: 'T', primaryKey: 'id', properties: { id: 'string' } }).version, 1);
+  assert.strictEqual(reg.registerObjectType({ name: ' T ', primaryKey: 'id', properties: { id: 'string' } }).version, 2);
+});
