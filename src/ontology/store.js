@@ -321,6 +321,8 @@ class OntologyStore {
   loadJSON(data) {
     if (!data || data.format !== FORMAT) throw new Error(`Unsupported ontology store format: ${data?.format}`);
     const fresh = new OntologyStore(this.registry);
+    if (data.objects != null && (typeof data.objects !== 'object' || Array.isArray(data.objects))) throw new Error('Snapshot objects must be an object keyed by type');
+    if (data.links != null && !Array.isArray(data.links)) throw new Error('Snapshot links must be an array');
     for (const [type, list] of Object.entries(data.objects || {})) {
       if (!Array.isArray(list)) throw new Error(`Objects for ${type} must be an array`);
       const def = this.registry.objectTypes.get(type);
@@ -335,6 +337,9 @@ class OntologyStore {
       }
     }
     for (const l of data.links || []) {
+      if (!l || typeof l !== 'object' || typeof l.linkType !== 'string' || typeof l.source !== 'string' || typeof l.target !== 'string') {
+        throw new Error('Snapshot link must have string linkType, source and target');
+      }
       const lt = this.registry.linkTypes.get(l.linkType);
       if (!lt) throw new Error(`Unknown link type in snapshot: ${l.linkType}`);
       const s = l.source.slice(lt.sourceType.length + 1);

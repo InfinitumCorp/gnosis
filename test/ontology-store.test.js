@@ -187,6 +187,16 @@ test('search rejects an unknown or non-string orderBy; loadJSON rejects duplicat
   assert.throws(() => store.loadJSON(snap), /Duplicate Claim id/);
 });
 
+test('loadJSON rejects malformed snapshot containers and link entries', () => {
+  const { store } = fixture();
+  const f = 'gnosis-ontology-store/1';
+  assert.throws(() => store.loadJSON({ format: f, objects: [], links: [] }), /objects must be an object/);
+  assert.throws(() => store.loadJSON({ format: f, links: {} }), /links must be an array/);
+  for (const l of [null, 5, { linkType: 'supported_by' }, { linkType: 'supported_by', source: 1, target: 'x' }]) {
+    assert.throws(() => store.loadJSON({ format: f, links: [l] }), /string linkType, source and target/);
+  }
+});
+
 test('OntologyStore: search rejects invalid limit/offset', () => {
   const { store } = fixture();
   for (const bad of [{ limit: -1 }, { limit: 2.5 }, { limit: '5' }, { limit: null }, { offset: -1 }, { offset: 1.5 }, { offset: '1' }]) {
