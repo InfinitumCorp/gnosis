@@ -292,6 +292,14 @@ test('eq/ne reject object operands instead of silently matching nothing', () => 
   assert.doesNotThrow(() => store.search('Claim', { where: { topic: { eq: null } } }));
 });
 
+test('in rejects object elements instead of silently matching nothing', () => {
+  const { store } = fixture();
+  for (const bad of [[{ a: 1 }], ['x', [1]]]) {
+    assert.throws(() => store.search('Claim', { where: { topic: { in: bad } } }), /array of primitive values/);
+  }
+  assert.doesNotThrow(() => store.search('Claim', { where: { topic: { in: ['x', null, 3] } } }));
+});
+
 test('aggregate rejects non-string groupBy entries instead of coercing them to property names', () => {
   const { store } = fixture();
   assert.throws(() => store.aggregate('avg_confidence', { groupBy: [['topic']] }), /groupBy must be a property name/);
