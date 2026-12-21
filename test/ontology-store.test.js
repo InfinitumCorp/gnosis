@@ -152,7 +152,7 @@ test('OntologyStore: persistence round-trip through a JSON file', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gnosis-onto-'));
   const file = join(dir, 'ontology.json');
   await store.save(file);
-  assert.strictEqual((await stat(file)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.strictEqual((await stat(file)).mode & 0o777, 0o600); // Windows has no POSIX mode bits
 
   const loaded = await new OntologyStore(reg).load(file);
   assert.deepStrictEqual(loaded.toJSON(), store.toJSON());
