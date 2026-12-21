@@ -138,6 +138,9 @@ class OntologyRegistry {
           throw new Error(`Metric ${def.name} aggregation ${a.fn} needs a number property of ${def.targetObjectType}`);
         }
       }
+      if ((a.fn === 'count' || a.fn === 'ratio') && a.property !== undefined) {
+        throw new Error(`Metric ${def.name} aggregation ${a.fn} does not support property; only sum/avg/min/max use it`);
+      }
       if (a.fn !== 'ratio' && a.where !== undefined) {
         throw new Error(`Metric ${def.name} aggregation ${a.fn} does not support where; only ratio uses it`);
       }

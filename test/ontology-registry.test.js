@@ -99,6 +99,8 @@ test('OntologyRegistry: ratio metric where is validated at registration', () => 
   assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { score: undefined } } }), /JSON-serializable primitive/);
   assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: {} } }), /where object is empty/);
   assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'count', where: { score: 1 } } }), /does not support where/);
+  assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'count', property: 'score' } }), /does not support property/);
+  assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', property: 'score', where: { open: true } } }), /does not support property/);
   assert.throws(() => reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { score: {} } } }), /is empty and would match every object/);
   const ok = reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { open: true, score: { gte: 5 } } } });
   assert.strictEqual(ok.aggregation.fn, 'ratio');
