@@ -207,3 +207,9 @@ test('OntologyStore.paths: rejects invalid maxDepth/maxPaths/linkTypes', () => {
   assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: [1] }), /linkTypes/);
   assert.deepStrictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 0 }), []);
 });
+
+test('OntologyStore: neighbours and paths reject unknown link types', () => {
+  const { store } = fixture();
+  assert.throws(() => store.neighbours('Concept', 'k1', { linkType: 'nope' }), /Unknown link type: nope/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k1', { linkTypes: ['nope'] }), /Unknown link type: nope/);
+});

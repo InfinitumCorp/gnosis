@@ -217,6 +217,7 @@ class OntologyStore {
   /** Objects directly linked to (type, id). */
   neighbours(type, id, { linkType, direction = 'both' } = {}) {
     if (!['out', 'in', 'both'].includes(direction)) throw new Error(`Invalid direction: ${direction}`);
+    if (linkType !== undefined && !this.registry.linkTypes.has(linkType)) throw new Error(`Unknown link type: ${linkType}`);
     if (!this.getObject(type, id)) throw new Error(`Object ${type}:${id} does not exist`);
     return this._edges(key(type, String(id)), { linkType, direction }).map(({ link, direction: d, other }) => ({
       linkType: link.linkType, direction: d, ...this._nodeObject(other)
@@ -235,6 +236,7 @@ class OntologyStore {
     if (linkTypes !== undefined && (!Array.isArray(linkTypes) || linkTypes.some((t) => typeof t !== 'string'))) {
       throw new Error('linkTypes must be an array of link type names');
     }
+    for (const t of linkTypes || []) if (!this.registry.linkTypes.has(t)) throw new Error(`Unknown link type: ${t}`);
     const depth = Math.min(maxDepth, MAX_DEPTH_LIMIT);
     const start = key(fromType, String(fromId));
     const goal = key(toType, String(toId));
