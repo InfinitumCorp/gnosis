@@ -299,3 +299,14 @@ test("filter operator 'exists' requires a boolean instead of coercing truthy str
   assert.equal(store.search('Claim', { where: { tags: { exists: false } } }).total, 2);
   assert.equal(store.search('Claim', { where: { tags: { exists: true } } }).total, 1);
 });
+
+test('range operators reject non-comparable operands instead of silently matching nothing', () => {
+  const { store } = fixture();
+  for (const op of ['gt', 'gte', 'lt', 'lte']) {
+    for (const bad of [null, undefined, {}, [1], NaN, true]) {
+      assert.throws(() => store.search('Claim', { where: { confidence: { [op]: bad } } }), new RegExp(`'${op}' needs a finite number or a string`));
+      assert.throws(() => store.aggregate('avg_confidence', { where: { confidence: { [op]: bad } } }), /needs a finite number or a string/);
+    }
+  }
+  assert.ok(store.search('Claim', { where: { confidence: { gte: 0 } } }).total >= 0);
+});
