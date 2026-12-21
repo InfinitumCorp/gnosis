@@ -182,7 +182,7 @@ class OntologyRegistry {
     if (!typeDef) {
       throw new Error(`Unknown object type: ${typeName}`);
     }
-    if (!instance || typeof instance !== 'object') {
+    if (!instance || typeof instance !== 'object' || Array.isArray(instance)) {
       throw new Error('Object instance must be an object');
     }
 
@@ -198,6 +198,8 @@ class OntologyRegistry {
         let actual = typeof val;
         if (expectedType === 'array' && !Array.isArray(val)) {
           errors.push(`Property '${propName}' expected array, got ${actual}`);
+        } else if (expectedType === 'number' && actual === 'number' && !Number.isFinite(val)) {
+          errors.push(`Property '${propName}' must be a finite number`);
         } else if (expectedType !== 'array' && actual !== expectedType) {
           errors.push(`Property '${propName}' expected ${expectedType}, got ${actual}`);
         }

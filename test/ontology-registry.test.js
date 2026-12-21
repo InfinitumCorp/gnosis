@@ -89,3 +89,13 @@ test('OntologyRegistry: ratio metric where is validated at registration', () => 
   const ok = reg.registerMetric({ ...base, aggregation: { fn: 'ratio', where: { open: true, score: { gte: 5 } } } });
   assert.strictEqual(ok.aggregation.fn, 'ratio');
 });
+
+test('OntologyRegistry: rejects non-finite numbers and array instances', () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({ name: 'Doc', primaryKey: 'id', properties: { id: 'string', n: 'number' } });
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    assert.throws(() => reg.validateObjectInstance('Doc', { id: 'a', n: bad }), /finite number/);
+  }
+  assert.throws(() => reg.validateObjectInstance('Doc', [{ id: 'a' }]), /must be an object/);
+  assert.strictEqual(reg.validateObjectInstance('Doc', { id: 'a', n: 1.5 }), true);
+});
