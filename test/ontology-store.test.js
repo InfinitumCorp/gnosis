@@ -245,3 +245,13 @@ test('OntologyStore: failed save leaves no temp file behind', async () => {
   await assert.rejects(() => store.save(target));
   assert.deepStrictEqual(await readdir(dir), ['target']);
 });
+
+test('load reports the file when the snapshot is not valid JSON, and mismatched endpoints are named', async () => {
+  const { store } = fixture();
+  const dir = await mkdtemp(join(tmpdir(), 'onto-'));
+  const file = join(dir, 'snap.json');
+  await writeFile(file, '{not json');
+  await assert.rejects(() => store.load(file), (e) => e.message.includes(file) && /not valid JSON/.test(e.message));
+  const bad = { linkType: 'supported_by', source: 'Source:s1', target: 'Claim:c1' };
+  assert.throws(() => store.loadJSON({ format: store.toJSON().format, links: [bad] }), /supported_by Source:s1 -> Claim:c1 endpoints do not match/);
+});

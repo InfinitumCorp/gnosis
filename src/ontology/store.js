@@ -345,7 +345,7 @@ class OntologyStore {
       const s = l.source.slice(lt.sourceType.length + 1);
       const t = l.target.slice(lt.targetType.length + 1);
       if (!l.source.startsWith(`${lt.sourceType}:`) || !l.target.startsWith(`${lt.targetType}:`)) {
-        throw new Error(`Link ${l.id} endpoints do not match link type ${l.linkType}`);
+        throw new Error(`Link ${l.linkType} ${l.source} -> ${l.target} endpoints do not match link type ${l.linkType}`);
       }
       if (l.createdAt !== undefined && l.createdAt !== null && (typeof l.createdAt !== 'string' || Number.isNaN(Date.parse(l.createdAt)))) {
         throw new Error(`Snapshot link ${l.linkType} ${l.source} -> ${l.target} has an invalid createdAt`);
@@ -376,7 +376,9 @@ class OntologyStore {
   async load(file) {
     let text;
     try { text = await readFile(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return this; throw e; }
-    return this.loadJSON(JSON.parse(text));
+    let data;
+    try { data = JSON.parse(text); } catch (e) { throw new Error(`Ontology snapshot ${file} is not valid JSON: ${e.message}`); }
+    return this.loadJSON(data);
   }
 }
 
