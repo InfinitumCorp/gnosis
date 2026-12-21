@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert';
-import { mkdtemp, readFile, writeFile, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OntologyRegistry } from '../src/ontology/registry.js';
@@ -222,4 +222,13 @@ test('OntologyStore: neighbours and paths reject unknown link types', () => {
   const { store } = fixture();
   assert.throws(() => store.neighbours('Concept', 'k1', { linkType: 'nope' }), /Unknown link type: nope/);
   assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k1', { linkTypes: ['nope'] }), /Unknown link type: nope/);
+});
+
+test('OntologyStore: failed save leaves no temp file behind', async () => {
+  const { store } = fixture();
+  const dir = await mkdtemp(join(tmpdir(), 'gnosis-onto-'));
+  const target = join(dir, 'target');
+  await mkdir(target); // renaming a file over a directory fails
+  await assert.rejects(() => store.save(target));
+  assert.deepStrictEqual(await readdir(dir), ['target']);
 });

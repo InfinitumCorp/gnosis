@@ -7,7 +7,7 @@
  *  - group-by aggregation over governed metrics (only metrics with a declared aggregation);
  *  - JSON file persistence (atomic write via temp file + rename, mode 0600) and load with re-validation.
  */
-import { readFile, writeFile, rename } from 'node:fs/promises';
+import { readFile, writeFile, rename, unlink } from 'node:fs/promises';
 
 const FORMAT = 'gnosis-ontology-store/1';
 const OPS = new Set(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'exists']);
@@ -360,8 +360,13 @@ class OntologyStore {
   /** Write the snapshot to disk atomically (temp file, then rename). */
   async save(file) {
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmp, JSON.stringify(this.toJSON(), null, 2), { mode: 0o600 });
-    await rename(tmp, file);
+    try {
+      await writeFile(tmp, JSON.stringify(this.toJSON(), null, 2), { mode: 0o600 });
+      await rename(tmp, file);
+    } catch (e) {
+      await unlink(tmp).catch(() => {});
+      throw e;
+    }
   }
 
   /** Load a snapshot from disk. A missing file leaves the store empty. */
