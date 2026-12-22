@@ -395,3 +395,16 @@ test('OntologyStore.paths: same start/end yields no path; results are shortest f
   assert.ok(res[0].length <= res[1].length);
   assert.strictEqual(res[0].length, 1);
 });
+
+test('OntologyStore.removeLink: removes the link, unknown ids return false, paths vanish', () => {
+  const { store } = fixture();
+  store.upsertObject('Concept', { id: 'rl1', label: 'a' });
+  store.upsertObject('Concept', { id: 'rl2', label: 'b' });
+  const link = store.addLink('related_to', 'rl1', 'rl2');
+  const id = link.id;
+  assert.strictEqual(store.paths('Concept', 'rl1', 'Concept', 'rl2').length, 1);
+  assert.strictEqual(store.removeLink(id), true);
+  assert.strictEqual(store.removeLink(id), false);
+  assert.strictEqual(store.removeLink('nope'), false);
+  assert.deepStrictEqual(store.paths('Concept', 'rl1', 'Concept', 'rl2'), []);
+});
