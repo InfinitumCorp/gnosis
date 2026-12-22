@@ -425,3 +425,17 @@ test('OntologyStore: deleteObject cleans self-links, unknown types and leaves no
   store.addLink('related_to', 'k2', 'k1');
   assert.deepStrictEqual(store.neighbours('Concept', 'k2').map((n) => n.id), ['k1']);
 });
+
+test('OntologyStore: paths validates maxPaths/linkTypes and caps results', () => {
+  const { store } = fixture();
+  store.addLink('related_to', 'k1', 'k2');
+  store.addLink('related_to', 'k2', 'k3');
+  store.addLink('related_to', 'k1', 'k3');
+  assert.deepStrictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 0 }), []);
+  assert.strictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 1 }).length, 1);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: -1 }), /maxPaths/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: 0 }), /maxDepth/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: 'related_to' }), /linkTypes/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: ['nope'] }), /Unknown link type/);
+  assert.throws(() => store.paths('Concept', 'zz', 'Concept', 'k3'), /does not exist/);
+});
