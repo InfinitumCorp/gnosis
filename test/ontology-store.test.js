@@ -382,3 +382,16 @@ test('OntologyStore.paths: missing endpoints are rejected', () => {
   assert.throws(() => store.paths('Concept', 'ghost', 'Concept', 'k3'), /does not exist/);
   assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'ghost'), /does not exist/);
 });
+
+test('OntologyStore.paths: same start/end yields no path; results are shortest first', () => {
+  const { store } = fixture();
+  for (const id of ['s1', 's2', 's3']) store.upsertObject('Concept', { id, label: id });
+  store.addLink('related_to', 's1', 's2');
+  store.addLink('related_to', 's2', 's3');
+  store.addLink('related_to', 's1', 's3');
+  assert.deepStrictEqual(store.paths('Concept', 's1', 'Concept', 's1'), []);
+  const res = store.paths('Concept', 's1', 'Concept', 's3', { maxDepth: 3 });
+  assert.strictEqual(res.length, 2);
+  assert.ok(res[0].length <= res[1].length);
+  assert.strictEqual(res[0].length, 1);
+});
