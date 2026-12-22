@@ -367,3 +367,12 @@ test('OntologyStore.paths: maxPaths 0 returns nothing and negatives are rejected
   assert.deepStrictEqual(store.paths('Concept', 'mp1', 'Concept', 'mp2', { maxPaths: 0 }), []);
   assert.throws(() => store.paths('Concept', 'mp1', 'Concept', 'mp2', { maxPaths: -1 }), /maxPaths/);
 });
+
+test('OntologyStore.paths: linkTypes filter excludes other link types', () => {
+  const { store } = fixture();
+  store.upsertObject('Concept', { id: 'lt1', label: 'a' });
+  store.upsertObject('Concept', { id: 'lt2', label: 'b' });
+  store.addLink('related_to', 'lt1', 'lt2');
+  assert.strictEqual(store.paths('Concept', 'lt1', 'Concept', 'lt2', { linkTypes: ['related_to'] }).length, 1);
+  assert.deepStrictEqual(store.paths('Concept', 'lt1', 'Concept', 'lt2', { linkTypes: ['defines'] }), []);
+});
