@@ -69,3 +69,18 @@ test('OntologyLineage: edges trim names, copy inputs and reject blank endpoints'
   assert.throws(() => lineage.addEdge({ source: 'A:1', target: '  ' }), /target/);
   assert.throws(() => lineage.addEdge(null), /source/);
 });
+
+test('OntologyLineage: returned edges are copies; mutating them cannot corrupt the graph', () => {
+  const lineage = new OntologyLineage(new OntologyRegistry());
+  const added = lineage.addEdge({ source: 'A:1', target: 'B:1', fields: ['x'] });
+  added.target = 'Z:9';
+  added.fields.push('evil');
+  lineage.getUpstream('B:1')[0].source = 'Q:1';
+  lineage.getImpact('A:1')[0].metadata.k = 1;
+  const again = lineage.getImpact('A:1');
+  assert.strictEqual(again.length, 1);
+  assert.strictEqual(again[0].target, 'B:1');
+  assert.deepStrictEqual(again[0].fields, ['x']);
+  assert.deepStrictEqual(again[0].metadata, {});
+  assert.strictEqual(lineage.getUpstream('B:1')[0].source, 'A:1');
+});
