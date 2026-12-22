@@ -107,3 +107,11 @@ test('registry normalises string-shorthand actionGoverned entries', () => {
   assert.ok(rec.actionGoverned.s);
   assert.ok(JSON.stringify(rec.actionGoverned.s).includes('act'));
 });
+
+test('ontology_upsert rejects malformed object/type arguments with 400', async () => {
+  const onto = new GnosisOntology();
+  for (const args of [{ type: 'Claim' }, { type: 'Claim', object: null }, { type: 'Claim', object: [1] }, { type: 'Claim', object: 'x' }, { type: 'Nope', object: {} }]) {
+    const err = await callOntologyTool(onto, 'ontology_upsert', args, editor).then(() => null, (e) => e);
+    assert.equal(err && err.status, 400, JSON.stringify(args));
+  }
+});
