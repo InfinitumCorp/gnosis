@@ -408,3 +408,20 @@ test('OntologyStore.removeLink: removes the link, unknown ids return false, path
   assert.strictEqual(store.removeLink('nope'), false);
   assert.deepStrictEqual(store.paths('Concept', 'rl1', 'Concept', 'rl2'), []);
 });
+
+test('OntologyStore: deleteObject cleans self-links, unknown types and leaves no dangling link ids', () => {
+  const { store } = fixture();
+  store.upsertObject('Concept', { id: 'k1', label: 'a' });
+  store.upsertObject('Concept', { id: 'k2', label: 'b' });
+  store.addLink('related_to', 'k1', 'k1');
+  store.addLink('related_to', 'k1', 'k2');
+  assert.strictEqual(store.deleteObject('Concept', 'k1'), true);
+  assert.strictEqual(store.links.size, 0);
+  assert.deepStrictEqual(store.neighbours('Concept', 'k2'), []);
+  assert.strictEqual(store.getObject('Concept', 'k1'), null);
+  assert.strictEqual(store.deleteObject('Nope', 'x'), false);
+  // object can be recreated and relinked after deletion
+  store.upsertObject('Concept', { id: 'k1', label: 'again' });
+  store.addLink('related_to', 'k2', 'k1');
+  assert.deepStrictEqual(store.neighbours('Concept', 'k2').map((n) => n.id), ['k1']);
+});
