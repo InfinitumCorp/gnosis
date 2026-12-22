@@ -376,3 +376,9 @@ test('OntologyStore.paths: linkTypes filter excludes other link types', () => {
   assert.strictEqual(store.paths('Concept', 'lt1', 'Concept', 'lt2', { linkTypes: ['related_to'] }).length, 1);
   assert.deepStrictEqual(store.paths('Concept', 'lt1', 'Concept', 'lt2', { linkTypes: ['defines'] }), []);
 });
+
+test('OntologyStore.paths: missing endpoints are rejected', () => {
+  const { store } = fixture();
+  assert.throws(() => store.paths('Concept', 'ghost', 'Concept', 'k3'), /does not exist/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'ghost'), /does not exist/);
+});
