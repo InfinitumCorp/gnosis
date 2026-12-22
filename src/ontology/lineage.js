@@ -3,6 +3,10 @@
  * Tracks object-level and field/column-level lineage edges, audit timestamps, and impact analysis.
  */
 
+function LineageCopy(e) {
+  return { ...e, fields: [...e.fields], metadata: { ...e.metadata } };
+}
+
 class OntologyLineage {
   /**
    * @param {Object} [registry] - OntologyRegistry instance
@@ -39,7 +43,7 @@ class OntologyLineage {
     };
 
     this.edges.push(record);
-    return record;
+    return LineageCopy(record);
   }
 
   /**
@@ -49,7 +53,7 @@ class OntologyLineage {
    */
   getUpstream(nodeName) {
     if (!nodeName) return [];
-    return this.edges.filter(e => e.target === nodeName);
+    return this.edges.filter(e => e.target === nodeName).map(LineageCopy);
   }
 
   /**
@@ -78,7 +82,7 @@ class OntologyLineage {
       }
     }
 
-    return impactedEdges;
+    return impactedEdges.map(LineageCopy);
   }
 }
 
