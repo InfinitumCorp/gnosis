@@ -41,3 +41,12 @@ test('OntologyLineage: records edges and performs impact analysis', () => {
   assert.strictEqual(impact[1].target, 'Claim:claim-1');
   assert.strictEqual(impact[2].target, 'Metric:citation_coverage');
 });
+
+test('OntologyLineage: impact analysis terminates on cycles and unknown nodes', () => {
+  const lineage = new OntologyLineage(new OntologyRegistry());
+  lineage.addEdge({ source: 'A:1', target: 'B:1', transformation: 't1' });
+  lineage.addEdge({ source: 'B:1', target: 'A:1', transformation: 't2' });
+  assert.strictEqual(lineage.getImpact('A:1').length, 2);
+  assert.deepStrictEqual(lineage.getImpact('Nope:1'), []);
+  assert.deepStrictEqual(lineage.getImpact(''), []);
+});

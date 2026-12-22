@@ -348,3 +348,13 @@ test('OntologyStore.paths: maxPaths is capped at 50', () => {
   const res = store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 100000 });
   assert.ok(res.length <= 50);
 });
+
+test('OntologyStore.paths: maxDepth is capped at 6 hops', () => {
+  const { store } = fixture();
+  for (let i = 1; i <= 9; i++) store.upsertObject('Concept', { id: `chain${i}`, label: `n${i}` });
+  for (let i = 1; i < 9; i++) store.addLink('related_to', `chain${i}`, `chain${i + 1}`);
+  const reach6 = store.paths('Concept', 'chain1', 'Concept', 'chain7', { maxDepth: 100 });
+  assert.strictEqual(reach6.length, 1);
+  const reach7 = store.paths('Concept', 'chain1', 'Concept', 'chain8', { maxDepth: 100 });
+  assert.deepStrictEqual(reach7, []);
+});
