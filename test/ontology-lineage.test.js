@@ -84,3 +84,13 @@ test('OntologyLineage: returned edges are copies; mutating them cannot corrupt t
   assert.deepStrictEqual(again[0].metadata, {});
   assert.strictEqual(lineage.getUpstream('B:1')[0].source, 'A:1');
 });
+
+test('OntologyLineage: lookups trim node names and ignore non-string input', () => {
+  const lineage = new OntologyLineage(new OntologyRegistry());
+  lineage.addEdge({ source: 'A:1', target: 'B:1' });
+  assert.strictEqual(lineage.getUpstream('  B:1 ').length, 1);
+  assert.strictEqual(lineage.getImpact(' A:1  ').length, 1);
+  assert.deepStrictEqual(lineage.getImpact('   '), []);
+  assert.deepStrictEqual(lineage.getImpact(42), []);
+  assert.deepStrictEqual(lineage.getUpstream({}), []);
+});

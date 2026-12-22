@@ -52,7 +52,8 @@ class OntologyLineage {
    * @returns {Array<Object>}
    */
   getUpstream(nodeName) {
-    if (!nodeName) return [];
+    if (typeof nodeName !== 'string' || !nodeName.trim()) return [];
+    nodeName = nodeName.trim();
     return this.edges.filter(e => e.target === nodeName).map(LineageCopy);
   }
 
@@ -63,7 +64,8 @@ class OntologyLineage {
    * @returns {Array<Object>} List of affected downstream edges and nodes
    */
   getImpact(startNode) {
-    if (!startNode) return [];
+    if (typeof startNode !== 'string' || !startNode.trim()) return [];
+    startNode = startNode.trim();
     const visited = new Set();
     const queue = [startNode];
     const impactedEdges = [];
