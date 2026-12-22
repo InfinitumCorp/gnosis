@@ -50,3 +50,22 @@ test('OntologyLineage: impact analysis terminates on cycles and unknown nodes', 
   assert.deepStrictEqual(lineage.getImpact('Nope:1'), []);
   assert.deepStrictEqual(lineage.getImpact(''), []);
 });
+
+test('OntologyLineage: edges trim names, copy inputs and reject blank endpoints', () => {
+  const lineage = new OntologyLineage(new OntologyRegistry());
+  const fields = ['text'];
+  const metadata = { note: 'x' };
+  const rec = lineage.addEdge({ source: '  Source:s1 ', target: ' Claim:c1  ', fields, metadata });
+  fields.push('mutated');
+  metadata.note = 'changed';
+  assert.strictEqual(rec.source, 'Source:s1');
+  assert.strictEqual(rec.target, 'Claim:c1');
+  assert.strictEqual(rec.transformation, 'direct');
+  assert.deepStrictEqual(rec.fields, ['text']);
+  assert.strictEqual(rec.metadata.note, 'x');
+  assert.strictEqual(lineage.getUpstream('Claim:c1').length, 1);
+  assert.deepStrictEqual(lineage.getUpstream(''), []);
+  assert.throws(() => lineage.addEdge({ source: '   ', target: 'B:1' }), /source/);
+  assert.throws(() => lineage.addEdge({ source: 'A:1', target: '  ' }), /target/);
+  assert.throws(() => lineage.addEdge(null), /source/);
+});
