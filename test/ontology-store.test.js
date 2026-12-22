@@ -358,3 +358,12 @@ test('OntologyStore.paths: maxDepth is capped at 6 hops', () => {
   const reach7 = store.paths('Concept', 'chain1', 'Concept', 'chain8', { maxDepth: 100 });
   assert.deepStrictEqual(reach7, []);
 });
+
+test('OntologyStore.paths: maxPaths 0 returns nothing and negatives are rejected', () => {
+  const { store } = fixture();
+  store.upsertObject('Concept', { id: 'mp1', label: 'a' });
+  store.upsertObject('Concept', { id: 'mp2', label: 'b' });
+  store.addLink('related_to', 'mp1', 'mp2');
+  assert.deepStrictEqual(store.paths('Concept', 'mp1', 'Concept', 'mp2', { maxPaths: 0 }), []);
+  assert.throws(() => store.paths('Concept', 'mp1', 'Concept', 'mp2', { maxPaths: -1 }), /maxPaths/);
+});
