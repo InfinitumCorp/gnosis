@@ -100,3 +100,10 @@ test('every actionGoverned action in the Gnosis ontology is a registered action 
     }
   }
 });
+
+test('registry normalises string-shorthand actionGoverned entries', () => {
+  const r = new OntologyRegistry();
+  const rec = r.registerObjectType({ name: 'T2', primaryKey: 'id', properties: { id: 'string', s: 'string' }, actionGoverned: { s: 'act' } });
+  assert.ok(rec.actionGoverned.s);
+  assert.ok(JSON.stringify(rec.actionGoverned.s).includes('act'));
+});
