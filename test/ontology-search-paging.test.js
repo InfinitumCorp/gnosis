@@ -34,3 +34,13 @@ test('search rejects invalid paging and unknown orderBy', () => {
   assert.throws(() => s.search('Claim', { orderBy: 'nope' }), /Unknown property/);
   assert.throws(() => s.search('Claim', { orderBy: 5 }), /orderBy/);
 });
+
+test('search rejects malformed where and honours limit 0', () => {
+  const s = build();
+  assert.throws(() => s.search('Claim', { where: [] }), /where/);
+  assert.throws(() => s.search('Claim', { where: { nope: 1 } }), /Unknown property/);
+  assert.throws(() => s.search('Nope', {}));
+  const r = s.search('Claim', { limit: 0 });
+  assert.strictEqual(r.items.length, 0);
+  assert.strictEqual(r.total, 6);
+});
