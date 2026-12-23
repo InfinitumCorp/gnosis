@@ -186,3 +186,14 @@ test('gnosis ontology persists and reloads with links and derived metrics intact
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('flag_contradiction keeps a reviewer refutation but contests other claims', async () => {
+  const onto = new GnosisOntology();
+  seed(onto);
+  await onto.runAction('verify_claim', 'c3', { verdict: 'refuted' }, reviewer);
+  await onto.runAction('flag_contradiction', 'c3', { otherClaimId: 'c1', reason: 'conflicts' }, viewer);
+  assert.strictEqual(onto.store.getObject('Claim', 'c3').status, 'refuted');
+  assert.deepStrictEqual(onto.store.getObject('Claim', 'c3').contradicts, ['c1']);
+  await onto.runAction('flag_contradiction', 'c1', { otherClaimId: 'c3', reason: 'conflicts' }, viewer);
+  assert.strictEqual(onto.store.getObject('Claim', 'c1').status, 'contested');
+});
