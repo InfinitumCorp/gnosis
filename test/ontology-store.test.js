@@ -439,3 +439,13 @@ test('OntologyStore: paths validates maxPaths/linkTypes and caps results', () =>
   assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: ['nope'] }), /Unknown link type/);
   assert.throws(() => store.paths('Concept', 'zz', 'Concept', 'k3'), /does not exist/);
 });
+
+test('aggregate: empty store yields no groups and groupBy rejects non-string entries', () => {
+  const { reg } = fixture();
+  const store = new OntologyStore(reg);
+  assert.deepStrictEqual(store.aggregate('avg_confidence', { groupBy: ['topic'] }), []);
+  for (const bad of [[5], [null], [{}]]) {
+    assert.throws(() => store.aggregate('avg_confidence', { groupBy: bad }), /groupBy must be a property name/);
+  }
+  assert.throws(() => store.aggregate('avg_confidence', { groupBy: ['__proto__'] }), /Unknown group-by/);
+});
