@@ -115,3 +115,13 @@ test('ontology_upsert rejects malformed object/type arguments with 400', async (
     assert.equal(err && err.status, 400, JSON.stringify(args));
   }
 });
+
+test('derived attributes cannot be spoofed through upsert', () => {
+  const onto = new GnosisOntology();
+  onto.upsert('Claim', { id: 'cd', text: 'x', sourceCount: 99 });
+  assert.equal(onto.store.getObject('Claim', 'cd').sourceCount, 0);
+  onto.upsert('Answer', { id: 'ad', text: 'a', confidence: 1, citationCoverage: 1 });
+  const a = onto.store.getObject('Answer', 'ad');
+  assert.notEqual(a.confidence, 1);
+  assert.notEqual(a.citationCoverage, 1);
+});
