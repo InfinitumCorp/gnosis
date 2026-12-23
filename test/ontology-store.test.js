@@ -466,3 +466,13 @@ test('OntologyStore: paths validates options, caps depth and honours maxPaths', 
   const deep = store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: 1000 });
   assert.deepStrictEqual(deep.map((x) => x.length), [1, 2]);
 });
+
+test('OntologyStore.neighbours: validates direction, linkType and object existence', () => {
+  const { store } = fixture();
+  store.addLink('related_to', 'k1', 'k2');
+  assert.throws(() => store.neighbours('Concept', 'k1', { direction: 'sideways' }), /Invalid direction/);
+  assert.throws(() => store.neighbours('Concept', 'k1', { linkType: 'nope' }), /Unknown link type/);
+  assert.throws(() => store.neighbours('Concept', 'zzz'), /does not exist/);
+  assert.deepStrictEqual(store.neighbours('Concept', 'k1', { linkType: 'defines' }), []);
+  assert.strictEqual(store.neighbours('Concept', 'k1', { linkType: 'related_to' }).length, 1);
+});
