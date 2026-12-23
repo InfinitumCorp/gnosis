@@ -28,3 +28,13 @@ test('paths: shortest first and maxPaths limits results', () => {
   assert.deepStrictEqual(all.map((p) => p.length), [1, 3]);
   assert.equal(s.paths('Concept', 'k0', 'Concept', 'k3', { maxPaths: 1 }).length, 1);
 });
+
+test('paths: cycles never revisit a node and still terminate', () => {
+  const s = chain(4);
+  s.addLink('related_to', 'k3', 'k0');
+  s.addLink('related_to', 'k1', 'k0');
+  const found = s.paths('Concept', 'k0', 'Concept', 'k3', { maxDepth: 6 });
+  assert.ok(found.length >= 1);
+  for (const p of found) assert.equal(new Set(p.nodes).size, p.nodes.length, 'no node repeated in a path');
+  assert.ok(found[0].length <= found[found.length - 1].length);
+});
