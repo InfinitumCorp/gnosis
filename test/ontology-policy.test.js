@@ -114,3 +114,11 @@ test('filtering, sorting or grouping on a hidden column is refused with 403', as
   const model = (await call({}, viewer, 'ontology_describe')).result;
   assert.deepEqual(model.objectTypes.find((t) => t.name === 'Claim').columnPolicies, { verifiedBy: { roles: ['reviewer', 'admin'] } });
 });
+
+test('column policies survive a store snapshot round-trip', () => {
+  const onto = new GnosisOntology();
+  const snap = JSON.parse(JSON.stringify(onto.store.toJSON()));
+  const again = new GnosisOntology();
+  again.store.loadJSON(snap);
+  assert.deepEqual(again.registry.objectTypes.get('Claim').columnPolicies, { verifiedBy: { roles: ['reviewer', 'admin'] } });
+});

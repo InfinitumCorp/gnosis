@@ -84,3 +84,23 @@ test('OntologyLineage: returned edges are copies; mutating them cannot corrupt t
   assert.deepStrictEqual(again[0].metadata, {});
   assert.strictEqual(lineage.getUpstream('B:1')[0].source, 'A:1');
 });
+
+test('OntologyLineage: lookups trim node names and ignore non-string input', () => {
+  const lineage = new OntologyLineage(new OntologyRegistry());
+  lineage.addEdge({ source: 'A:1', target: 'B:1' });
+  assert.strictEqual(lineage.getUpstream('  B:1 ').length, 1);
+  assert.strictEqual(lineage.getImpact(' A:1  ').length, 1);
+  assert.deepStrictEqual(lineage.getImpact('   '), []);
+  assert.deepStrictEqual(lineage.getImpact(42), []);
+  assert.deepStrictEqual(lineage.getUpstream({}), []);
+});
+
+test('OntologyLineage: impact analysis terminates on cyclic edges and unknown nodes', () => {
+  const lineage = new OntologyLineage();
+  lineage.addEdge({ source: 'A:1', target: 'B:1', transformation: 't1' });
+  lineage.addEdge({ source: 'B:1', target: 'A:1', transformation: 't2' });
+  const impact = lineage.getImpact('A:1');
+  assert.ok(Array.isArray(impact) || typeof impact === 'object');
+  assert.doesNotThrow(() => lineage.getImpact('Nope:9'));
+  assert.doesNotThrow(() => lineage.getUpstream('Nope:9'));
+});

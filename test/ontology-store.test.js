@@ -395,3 +395,74 @@ test('OntologyStore.paths: same start/end yields no path; results are shortest f
   assert.ok(res[0].length <= res[1].length);
   assert.strictEqual(res[0].length, 1);
 });
+
+test('OntologyStore.removeLink: removes the link, unknown ids return false, paths vanish', () => {
+  const { store } = fixture();
+  store.upsertObject('Concept', { id: 'rl1', label: 'a' });
+  store.upsertObject('Concept', { id: 'rl2', label: 'b' });
+  const link = store.addLink('related_to', 'rl1', 'rl2');
+  const id = link.id;
+  assert.strictEqual(store.paths('Concept', 'rl1', 'Concept', 'rl2').length, 1);
+  assert.strictEqual(store.removeLink(id), true);
+  assert.strictEqual(store.removeLink(id), false);
+  assert.strictEqual(store.removeLink('nope'), false);
+  assert.deepStrictEqual(store.paths('Concept', 'rl1', 'Concept', 'rl2'), []);
+});
+
+test('OntologyStore: deleteObject cleans self-links, unknown types and leaves no dangling link ids', () => {
+  const { store } = fixture();
+  store.upsertObject('Concept', { id: 'k1', label: 'a' });
+  store.upsertObject('Concept', { id: 'k2', label: 'b' });
+  store.addLink('related_to', 'k1', 'k1');
+  store.addLink('related_to', 'k1', 'k2');
+  assert.strictEqual(store.deleteObject('Concept', 'k1'), true);
+  assert.strictEqual(store.links.size, 0);
+  assert.deepStrictEqual(store.neighbours('Concept', 'k2'), []);
+  assert.strictEqual(store.getObject('Concept', 'k1'), null);
+  assert.strictEqual(store.deleteObject('Nope', 'x'), false);
+  // object can be recreated and relinked after deletion
+  store.upsertObject('Concept', { id: 'k1', label: 'again' });
+  store.addLink('related_to', 'k2', 'k1');
+  assert.deepStrictEqual(store.neighbours('Concept', 'k2').map((n) => n.id), ['k1']);
+});
+
+test('OntologyStore: paths validates maxPaths/linkTypes and caps results', () => {
+  const { store } = fixture();
+  store.addLink('related_to', 'k1', 'k2');
+  store.addLink('related_to', 'k2', 'k3');
+  store.addLink('related_to', 'k1', 'k3');
+  assert.deepStrictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 0 }), []);
+  assert.strictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 1 }).length, 1);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: -1 }), /maxPaths/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: 0 }), /maxDepth/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: 'related_to' }), /linkTypes/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: ['nope'] }), /Unknown link type/);
+  assert.throws(() => store.paths('Concept', 'zz', 'Concept', 'k3'), /does not exist/);
+});
+
+test('aggregate: empty store yields no groups and groupBy rejects non-string entries', () => {
+  const { reg } = fixture();
+  const store = new OntologyStore(reg);
+  assert.deepStrictEqual(store.aggregate('avg_confidence', { groupBy: ['topic'] }), []);
+  for (const bad of [[5], [null], [{}]]) {
+    assert.throws(() => store.aggregate('avg_confidence', { groupBy: bad }), /groupBy must be a property name/);
+  }
+  assert.throws(() => store.aggregate('avg_confidence', { groupBy: ['__proto__'] }), /Unknown group-by/);
+});
+
+test('OntologyStore: paths validates options, caps depth and honours maxPaths', () => {
+  const { store } = fixture();
+  store.addLink('related_to', 'k1', 'k2');
+  store.addLink('related_to', 'k2', 'k3');
+  store.addLink('related_to', 'k1', 'k3');
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: 0 }), /maxDepth/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: 1.5 }), /maxDepth/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: -1 }), /maxPaths/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: 'related_to' }), /linkTypes/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: ['nope'] }), /Unknown link type/);
+  assert.strictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 1 }).length, 1);
+  assert.deepStrictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 0 }), []);
+  // depth beyond the hard cap is clamped, not rejected
+  const deep = store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: 1000 });
+  assert.deepStrictEqual(deep.map((x) => x.length), [1, 2]);
+});
