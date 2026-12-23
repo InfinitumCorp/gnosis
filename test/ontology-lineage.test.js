@@ -104,3 +104,16 @@ test('OntologyLineage: impact analysis terminates on cyclic edges and unknown no
   assert.doesNotThrow(() => lineage.getImpact('Nope:9'));
   assert.doesNotThrow(() => lineage.getUpstream('Nope:9'));
 });
+
+test('OntologyLineage: diamond graph impact lists each edge exactly once', () => {
+  const l = new OntologyLineage();
+  l.addEdge({ source: 'A', target: 'B' });
+  l.addEdge({ source: 'A', target: 'C' });
+  l.addEdge({ source: 'B', target: 'D' });
+  l.addEdge({ source: 'C', target: 'D' });
+  l.addEdge({ source: 'D', target: 'E' });
+  const impact = l.getImpact('A');
+  assert.equal(impact.length, 5);
+  assert.deepEqual(impact.map(e => `${e.source}>${e.target}`).sort(), ['A>B', 'A>C', 'B>D', 'C>D', 'D>E']);
+  assert.equal(l.getImpact('D').length, 1);
+});
