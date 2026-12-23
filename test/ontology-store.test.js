@@ -449,3 +449,20 @@ test('aggregate: empty store yields no groups and groupBy rejects non-string ent
   }
   assert.throws(() => store.aggregate('avg_confidence', { groupBy: ['__proto__'] }), /Unknown group-by/);
 });
+
+test('OntologyStore: paths validates options, caps depth and honours maxPaths', () => {
+  const { store } = fixture();
+  store.addLink('related_to', 'k1', 'k2');
+  store.addLink('related_to', 'k2', 'k3');
+  store.addLink('related_to', 'k1', 'k3');
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: 0 }), /maxDepth/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: 1.5 }), /maxDepth/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: -1 }), /maxPaths/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: 'related_to' }), /linkTypes/);
+  assert.throws(() => store.paths('Concept', 'k1', 'Concept', 'k3', { linkTypes: ['nope'] }), /Unknown link type/);
+  assert.strictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 1 }).length, 1);
+  assert.deepStrictEqual(store.paths('Concept', 'k1', 'Concept', 'k3', { maxPaths: 0 }), []);
+  // depth beyond the hard cap is clamped, not rejected
+  const deep = store.paths('Concept', 'k1', 'Concept', 'k3', { maxDepth: 1000 });
+  assert.deepStrictEqual(deep.map((x) => x.length), [1, 2]);
+});
