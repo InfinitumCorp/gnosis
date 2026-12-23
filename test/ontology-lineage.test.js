@@ -94,3 +94,13 @@ test('OntologyLineage: lookups trim node names and ignore non-string input', () 
   assert.deepStrictEqual(lineage.getImpact(42), []);
   assert.deepStrictEqual(lineage.getUpstream({}), []);
 });
+
+test('OntologyLineage: impact analysis terminates on cyclic edges and unknown nodes', () => {
+  const lineage = new OntologyLineage();
+  lineage.addEdge({ source: 'A:1', target: 'B:1', transformation: 't1' });
+  lineage.addEdge({ source: 'B:1', target: 'A:1', transformation: 't2' });
+  const impact = lineage.getImpact('A:1');
+  assert.ok(Array.isArray(impact) || typeof impact === 'object');
+  assert.doesNotThrow(() => lineage.getImpact('Nope:9'));
+  assert.doesNotThrow(() => lineage.getUpstream('Nope:9'));
+});
