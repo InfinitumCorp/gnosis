@@ -487,3 +487,14 @@ test('OntologyStore: new links to a deprecated type are refused, snapshots still
   assert.throws(() => store.addLink('related_to', 'k2', 'k1'), /deprecated/);
   assert.doesNotThrow(() => store.loadJSON(snap));
 });
+
+test('OntologyStore: deleting an object frees the cardinality slot it held', () => {
+  const { store } = fixture();
+  store.upsertObject('Claim', { id: 'c9', text: 'x', verified: false, confidence: 0.1, topic: 't' });
+  store.addLink('primary_source', 'c9', 's1');
+  assert.throws(() => store.addLink('primary_source', 'c9', 's2'), /Cardinality/);
+  store.deleteObject('Source', 's1');
+  assert.strictEqual(store.addLink('primary_source', 'c9', 's2').target, 'Source:s2');
+  store.removeLink('primary_source|Claim:c9|Source:s2');
+  store.addLink('primary_source', 'c9', 's2');
+});
