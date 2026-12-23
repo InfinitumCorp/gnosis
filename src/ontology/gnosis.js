@@ -156,7 +156,7 @@ function defineActions(actions) {
     },
     handler: (claim, { otherClaimId, reason }) => {
       claim.contradicts = [...new Set([...(claim.contradicts || []), otherClaimId])].sort();
-      claim.status = 'contested';
+      if (claim.status !== 'refuted') claim.status = 'contested'; // never overwrite a reviewer's refutation
       claim.flagReason = reason.trim();
       return claim;
     }
