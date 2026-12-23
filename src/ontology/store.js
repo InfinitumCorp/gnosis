@@ -156,9 +156,14 @@ class OntologyStore {
   }
 
   /** Create a link instance between two existing objects, enforcing type constraints and cardinality. */
-  addLink(linkTypeName, sourceId, targetId) {
+  addLink(linkTypeName, sourceId, targetId, opts = {}) {
     const lt = this.registry.linkTypes.get(linkTypeName);
     if (!lt) throw new Error(`Unknown link type: ${linkTypeName}`);
+    if (!opts.restore) {
+      for (const t of [lt.sourceType, lt.targetType]) {
+        if (this.registry.objectTypes.get(t)?.deprecated) throw new Error(`Link ${linkTypeName}: object type ${t} is deprecated; new links are refused`);
+      }
+    }
     const sId = String(sourceId);
     const tId = String(targetId);
     if (!this.objects.get(lt.sourceType)?.has(sId)) throw new Error(`Link ${linkTypeName}: source ${lt.sourceType}:${sId} does not exist`);
@@ -403,7 +408,7 @@ class OntologyStore {
       if (l.createdAt !== undefined && l.createdAt !== null && (typeof l.createdAt !== 'string' || Number.isNaN(Date.parse(l.createdAt)))) {
         throw new Error(`Snapshot link ${l.linkType} ${l.source} -> ${l.target} has an invalid createdAt`);
       }
-      const added = fresh.addLink(l.linkType, s, t);
+      const added = fresh.addLink(l.linkType, s, t, { restore: true });
       if (l.createdAt) fresh.links.get(added.id).createdAt = l.createdAt;
     }
     this.objects = fresh.objects;

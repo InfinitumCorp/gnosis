@@ -476,3 +476,14 @@ test('OntologyStore.neighbours: validates direction, linkType and object existen
   assert.deepStrictEqual(store.neighbours('Concept', 'k1', { linkType: 'defines' }), []);
   assert.strictEqual(store.neighbours('Concept', 'k1', { linkType: 'related_to' }).length, 1);
 });
+
+test('OntologyStore: new links to a deprecated type are refused, snapshots still restore', () => {
+  const { reg, store } = fixture();
+  store.upsertObject('Concept', { id: 'k1', label: 'a' });
+  store.upsertObject('Concept', { id: 'k2', label: 'b' });
+  store.addLink('related_to', 'k1', 'k2');
+  const snap = store.toJSON();
+  reg.registerObjectType({ name: 'Concept', primaryKey: 'id', properties: { id: 'string', label: 'string' }, deprecated: true });
+  assert.throws(() => store.addLink('related_to', 'k2', 'k1'), /deprecated/);
+  assert.doesNotThrow(() => store.loadJSON(snap));
+});
