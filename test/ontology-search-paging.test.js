@@ -44,3 +44,12 @@ test('search rejects malformed where and honours limit 0', () => {
   assert.strictEqual(r.items.length, 0);
   assert.strictEqual(r.total, 6);
 });
+
+test('search returns defensive copies: mutating results never alters the store', () => {
+  const s = build();
+  const r = s.search('Claim', { where: { id: 'c1' } });
+  r.items[0].text = 'tampered';
+  r.items.push({ id: 'zz' });
+  assert.equal(s.getObject('Claim', 'c1').text, 't1');
+  assert.equal(s.search('Claim').total, 6);
+});
