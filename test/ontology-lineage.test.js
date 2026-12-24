@@ -133,3 +133,16 @@ test('OntologyLineage: getProvenance returns transitive upstream edges once, cyc
   prov[0].source = 'X';
   assert.notEqual(l.getProvenance('D')[0].source, 'X');
 });
+
+test('OntologyLineage: getProvenance handles unknown/invalid nodes and keeps field metadata', () => {
+  const l = new OntologyLineage();
+  l.addEdge({ source: 'raw', target: 'Claim', transformation: 'etl', fields: ['text'] });
+  assert.deepStrictEqual(l.getProvenance('Nope'), []);
+  assert.deepStrictEqual(l.getProvenance(''), []);
+  assert.deepStrictEqual(l.getProvenance(42), []);
+  const p = l.getProvenance('  Claim ');
+  assert.strictEqual(p.length, 1);
+  assert.deepStrictEqual(p[0].fields, ['text']);
+  p[0].fields.push('x');
+  assert.deepStrictEqual(l.getProvenance('Claim')[0].fields, ['text']);
+});
