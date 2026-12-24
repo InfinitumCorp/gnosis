@@ -61,6 +61,9 @@ test('agent reads: search, get, neighbours, paths, aggregate and lineage', async
   const agg = await call('ontology_aggregate', { metric: 'answer_confidence' });
   assert.equal(agg[0].value, 0.5); // c1 and c2 unverified (0.5 each); the caller's confidence: 1 was dropped
   const lin = await call('ontology_lineage', { node: 'Claim.status' });
+  assert.ok(Array.isArray(lin.provenance));
+  const prov = await call('ontology_lineage', { node: 'Metric:answer_confidence' });
+  assert.ok(prov.provenance.some((e) => e.source === 'Claim.status'));
   assert.ok(lin.impact.some((e) => e.target === 'Metric:answer_confidence'));
   assert.ok(lin.impact.some((e) => e.target === 'Consumer:ontology-api'));
 });
