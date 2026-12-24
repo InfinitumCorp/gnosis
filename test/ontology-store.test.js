@@ -498,3 +498,12 @@ test('OntologyStore: deleting an object frees the cardinality slot it held', () 
   store.removeLink('primary_source|Claim:c9|Source:s2');
   store.addLink('primary_source', 'c9', 's2');
 });
+
+test('aggregate: multi-key group-by splits groups and a where matching nothing yields no groups', () => {
+  const { store } = fixture();
+  const g = store.aggregate('verified_share', { groupBy: ['topic', 'verified'] });
+  assert.strictEqual(g.length, 3);
+  assert.strictEqual(g.reduce((n, r) => n + r.count, 0), 3);
+  for (const r of g) assert.deepStrictEqual(Object.keys(r.group).sort(), ['topic', 'verified']);
+  assert.deepStrictEqual(store.aggregate('avg_confidence', { where: { topic: 'none' } }).filter((r) => r.count > 0), []);
+});
