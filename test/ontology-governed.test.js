@@ -125,3 +125,9 @@ test('derived attributes cannot be spoofed through upsert', () => {
   assert.notEqual(a.confidence, 1);
   assert.notEqual(a.citationCoverage, 1);
 });
+
+test('verifiedAt and contradicts are also action-governed on create', () => {
+  const onto = new GnosisOntology();
+  assert.throws(() => onto.upsert('Claim', { id: 'c9', text: 't', verifiedAt: '2026-01-01T00:00:00Z' }), /action-governed/);
+  assert.throws(() => onto.upsert('Claim', { id: 'c9', text: 't', contradicts: ['c1'] }), /action-governed/);
+});
