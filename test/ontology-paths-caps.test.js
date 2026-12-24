@@ -38,3 +38,16 @@ test('paths: cycles never revisit a node and still terminate', () => {
   for (const p of found) assert.equal(new Set(p.nodes).size, p.nodes.length, 'no node repeated in a path');
   assert.ok(found[0].length <= found[found.length - 1].length);
 });
+
+test('paths: rejects bad maxDepth, maxPaths, linkTypes and unknown endpoints', () => {
+  const s = chain(3);
+  const p = (o) => s.paths('Concept', 'k0', 'Concept', 'k2', o);
+  assert.throws(() => p({ maxDepth: 0 }), /maxDepth/);
+  assert.throws(() => p({ maxDepth: 1.5 }), /maxDepth/);
+  assert.throws(() => p({ maxPaths: -1 }), /maxPaths/);
+  assert.throws(() => p({ linkTypes: 'related_to' }), /linkTypes/);
+  assert.throws(() => p({ linkTypes: ['nope'] }), /Unknown link type/);
+  assert.throws(() => s.paths('Concept', 'zz', 'Concept', 'k2'), /does not exist/);
+  assert.deepStrictEqual(p({ maxPaths: 0 }), []);
+  assert.equal(p({ linkTypes: ['related_to'] }).length, 1);
+});
