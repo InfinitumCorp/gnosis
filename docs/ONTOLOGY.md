@@ -79,6 +79,7 @@ Nodes are free-form names: object types (`Source`), fields (`Claim.status`), met
 (`Metric:answer_confidence`) and consumers (`Consumer:ontology-api`).
 
 - `getUpstream(node)`: the edges that feed a node.
+- `getProvenance(node)`: every edge transitively upstream of a node (also returned as `provenance` by `ontology_lineage`).
 - `getImpact(node)`: every edge downstream of a node, found breadth-first and cycle-safe.
 
 Gnosis lineage:

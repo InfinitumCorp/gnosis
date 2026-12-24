@@ -86,6 +86,28 @@ class OntologyLineage {
 
     return impactedEdges.map(LineageCopy);
   }
+
+  /**
+   * Full provenance: every edge transitively upstream of a node (cycle-safe, each edge once).
+   * @param {string} node
+   * @returns {Array<Object>}
+   */
+  getProvenance(node) {
+    if (typeof node !== 'string' || !node.trim()) return [];
+    const visited = new Set();
+    const queue = [node.trim()];
+    const out = [];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (visited.has(current)) continue;
+      visited.add(current);
+      for (const edge of this.edges.filter(e => e.target === current)) {
+        out.push(edge);
+        if (!visited.has(edge.source)) queue.push(edge.source);
+      }
+    }
+    return out.map(LineageCopy);
+  }
 }
 
 export { OntologyLineage };

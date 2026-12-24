@@ -117,3 +117,19 @@ test('OntologyLineage: diamond graph impact lists each edge exactly once', () =>
   assert.deepEqual(impact.map(e => `${e.source}>${e.target}`).sort(), ['A>B', 'A>C', 'B>D', 'C>D', 'D>E']);
   assert.equal(l.getImpact('D').length, 1);
 });
+
+test('OntologyLineage: getProvenance returns transitive upstream edges once, cycle-safe', () => {
+  const l = new OntologyLineage();
+  l.addEdge({ source: 'A', target: 'B' });
+  l.addEdge({ source: 'A', target: 'C' });
+  l.addEdge({ source: 'B', target: 'D' });
+  l.addEdge({ source: 'C', target: 'D' });
+  l.addEdge({ source: 'D', target: 'E' });
+  l.addEdge({ source: 'E', target: 'A' });
+  const prov = l.getProvenance('D');
+  assert.equal(prov.length, 6);
+  assert.deepEqual(l.getProvenance(' '), []);
+  assert.deepEqual(l.getProvenance('Nope'), []);
+  prov[0].source = 'X';
+  assert.notEqual(l.getProvenance('D')[0].source, 'X');
+});

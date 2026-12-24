@@ -146,7 +146,7 @@ export async function callOntologyTool(onto, name, args = {}, context = {}) {
         }
         return { result: s.aggregate(args.metric, args), changed: false };
       }
-      case 'ontology_lineage': return { result: { node: args.node, upstream: onto.lineage.getUpstream(args.node), impact: onto.lineage.getImpact(args.node) }, changed: false };
+      case 'ontology_lineage': return { result: { node: args.node, upstream: onto.lineage.getUpstream(args.node), provenance: onto.lineage.getProvenance(args.node), impact: onto.lineage.getImpact(args.node) }, changed: false };
       case 'ontology_action': {
         const r = await onto.runAction(args.action, args.id, args.params || {}, { user: { id: user.id, roles }, dryRun: args.dryRun === true });
         return { result: maskAction(r), changed: !r.dryRun };
