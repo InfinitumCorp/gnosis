@@ -507,3 +507,10 @@ test('aggregate: multi-key group-by splits groups and a where matching nothing y
   for (const r of g) assert.deepStrictEqual(Object.keys(r.group).sort(), ['topic', 'verified']);
   assert.deepStrictEqual(store.aggregate('avg_confidence', { where: { topic: 'none' } }).filter((r) => r.count > 0), []);
 });
+
+test('neighbours: rejects bad direction, unknown link type and missing object', () => {
+  const { store } = fixture();
+  assert.throws(() => store.neighbours('Claim', 'c1', { direction: 'sideways' }), /Invalid direction/);
+  assert.throws(() => store.neighbours('Claim', 'c1', { linkType: 'nope' }), /Unknown link type/);
+  assert.throws(() => store.neighbours('Claim', 'zzz'), /does not exist/);
+});
