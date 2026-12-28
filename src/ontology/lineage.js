@@ -61,21 +61,28 @@ class OntologyLineage {
    * Impact analysis: given an object/field, list everything downstream that depends on it.
    * Recursively traverses downstream edges.
    * @param {string} startNode 
+   * @param {Object} [opts]
+   * @param {string} [opts.field] - Field-level impact: from startNode only follow edges that
+   *   carry this field (or declare no fields, meaning the whole object). Downstream hops are unrestricted.
    * @returns {Array<Object>} List of affected downstream edges and nodes
    */
-  getImpact(startNode) {
+  getImpact(startNode, opts = {}) {
     if (typeof startNode !== 'string' || !startNode.trim()) return [];
     startNode = startNode.trim();
     const visited = new Set();
     const queue = [startNode];
     const impactedEdges = [];
+    const field = opts && typeof opts.field === 'string' && opts.field.trim() ? opts.field.trim() : null;
 
     while (queue.length > 0) {
       const current = queue.shift();
       if (visited.has(current)) continue;
       visited.add(current);
 
-      const downstream = this.edges.filter(e => e.source === current);
+      let downstream = this.edges.filter(e => e.source === current);
+      if (field && current === startNode) {
+        downstream = downstream.filter(e => e.fields.length === 0 || e.fields.includes(field));
+      }
       for (const edge of downstream) {
         impactedEdges.push(edge);
         if (!visited.has(edge.target)) {

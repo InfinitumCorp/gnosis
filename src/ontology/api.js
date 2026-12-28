@@ -42,7 +42,7 @@ const TOOLS = [
   { name: 'ontology_aggregate', readOnly: true, description: 'A governed metric, optionally grouped and filtered. The formula is fixed by the metric definition.',
     inputSchema: { type: 'object', properties: { metric: str('Metric name'), groupBy: { type: 'array', items: { type: 'string' } }, where }, required: ['metric'], additionalProperties: false } },
   { name: 'ontology_lineage', readOnly: true, description: 'Upstream sources of a lineage node and everything downstream that depends on it (impact analysis).',
-    inputSchema: { type: 'object', properties: { node: str('Lineage node, e.g. Claim.status or Metric:answer_confidence') }, required: ['node'], additionalProperties: false } },
+    inputSchema: { type: 'object', properties: { node: str('Lineage node, e.g. Claim.status or Metric:answer_confidence'), field: str('Optional field: limit impact to edges carrying this field') }, required: ['node'], additionalProperties: false } },
   { name: 'ontology_action', readOnly: false, description: 'Run a governed action on an object. With dryRun the planned change is returned and nothing is written.',
     inputSchema: { type: 'object', properties: { action: str('Action type'), id: str('Primary key of the target object'), params: { type: 'object' }, dryRun: { type: 'boolean' } }, required: ['action', 'id'], additionalProperties: false } },
   { name: 'ontology_upsert', readOnly: false, description: 'Create or replace an object (editor or admin). Derived attributes are recomputed, never taken from the caller.',
@@ -146,7 +146,7 @@ export async function callOntologyTool(onto, name, args = {}, context = {}) {
         }
         return { result: s.aggregate(args.metric, args), changed: false };
       }
-      case 'ontology_lineage': return { result: { node: args.node, upstream: onto.lineage.getUpstream(args.node), provenance: onto.lineage.getProvenance(args.node), impact: onto.lineage.getImpact(args.node) }, changed: false };
+      case 'ontology_lineage': return { result: { node: args.node, upstream: onto.lineage.getUpstream(args.node), provenance: onto.lineage.getProvenance(args.node), impact: onto.lineage.getImpact(args.node, { field: args.field }) }, changed: false };
       case 'ontology_action': {
         const r = await onto.runAction(args.action, args.id, args.params || {}, { user: { id: user.id, roles }, dryRun: args.dryRun === true });
         return { result: maskAction(r), changed: !r.dryRun };

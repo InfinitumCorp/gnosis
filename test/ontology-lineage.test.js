@@ -146,3 +146,33 @@ test('OntologyLineage: getProvenance handles unknown/invalid nodes and keeps fie
   p[0].fields.push('x');
   assert.deepStrictEqual(l.getProvenance('Claim')[0].fields, ['text']);
 });
+
+test('OntologyLineage: field-level impact follows only edges carrying that field from the start node', () => {
+  const l = new OntologyLineage();
+  l.addEdge({ source: 'Document:d', target: 'Claim:c', fields: ['text'] });
+  l.addEdge({ source: 'Document:d', target: 'Concept:k', fields: ['title'] });
+  l.addEdge({ source: 'Document:d', target: 'Answer:a' });
+  l.addEdge({ source: 'Claim:c', target: 'Answer:b', fields: ['other'] });
+  const targets = (o) => l.getImpact('Document:d', o).map(e => e.target).sort();
+  assert.deepStrictEqual(targets(), ['Answer:a', 'Answer:b', 'Claim:c', 'Concept:k']);
+  assert.deepStrictEqual(targets({ field: 'text' }), ['Answer:a', 'Answer:b', 'Claim:c']);
+  assert.deepStrictEqual(targets({ field: 'title' }), ['Answer:a', 'Concept:k']);
+  assert.deepStrictEqual(targets({ field: '  ' }), targets());
+  assert.deepStrictEqual(targets({ field: 'nope' }), ['Answer:a']);
+});
+
+test('OntologyLineage: field-level impact ignores blank field, filters only the first hop and survives cycles', () => {
+  const registry = new OntologyRegistry();
+  const lineage = new OntologyLineage(registry);
+  lineage.addEdge({ source: 'A:1', target: 'B:1', fields: ['x'] });
+  lineage.addEdge({ source: 'A:1', target: 'C:1', fields: ['y'] });
+  lineage.addEdge({ source: 'B:1', target: 'D:1', fields: ['z'] });
+  lineage.addEdge({ source: 'B:1', target: 'A:1', fields: ['x'] });
+  // blank / non-string field means no field filter
+  assert.strictEqual(lineage.getImpact('A:1', { field: '   ' }).length, 4);
+  assert.strictEqual(lineage.getImpact('A:1', { field: 7 }).length, 4);
+  // field x: first hop A->B only, then downstream hops are unrestricted (B->D, B->A, A->B revisit skipped, A->C not reached)
+  const targets = lineage.getImpact('A:1', { field: 'x' }).map((e) => e.target).sort();
+  assert.deepStrictEqual(targets, ['A:1', 'B:1', 'D:1']);
+  assert.deepStrictEqual(lineage.getImpact('A:1', { field: 'nope' }), []);
+});
