@@ -146,3 +146,17 @@ test('OntologyLineage: getProvenance handles unknown/invalid nodes and keeps fie
   p[0].fields.push('x');
   assert.deepStrictEqual(l.getProvenance('Claim')[0].fields, ['text']);
 });
+
+test('OntologyLineage: field-level impact follows only edges carrying that field from the start node', () => {
+  const l = new OntologyLineage();
+  l.addEdge({ source: 'Document:d', target: 'Claim:c', fields: ['text'] });
+  l.addEdge({ source: 'Document:d', target: 'Concept:k', fields: ['title'] });
+  l.addEdge({ source: 'Document:d', target: 'Answer:a' });
+  l.addEdge({ source: 'Claim:c', target: 'Answer:b', fields: ['other'] });
+  const targets = (o) => l.getImpact('Document:d', o).map(e => e.target).sort();
+  assert.deepStrictEqual(targets(), ['Answer:a', 'Answer:b', 'Claim:c', 'Concept:k']);
+  assert.deepStrictEqual(targets({ field: 'text' }), ['Answer:a', 'Answer:b', 'Claim:c']);
+  assert.deepStrictEqual(targets({ field: 'title' }), ['Answer:a', 'Concept:k']);
+  assert.deepStrictEqual(targets({ field: '  ' }), targets());
+  assert.deepStrictEqual(targets({ field: 'nope' }), ['Answer:a']);
+});
