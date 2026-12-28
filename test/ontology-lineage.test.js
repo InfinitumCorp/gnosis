@@ -160,3 +160,19 @@ test('OntologyLineage: field-level impact follows only edges carrying that field
   assert.deepStrictEqual(targets({ field: '  ' }), targets());
   assert.deepStrictEqual(targets({ field: 'nope' }), ['Answer:a']);
 });
+
+test('OntologyLineage: field-level impact ignores blank field, filters only the first hop and survives cycles', () => {
+  const registry = new OntologyRegistry();
+  const lineage = new OntologyLineage(registry);
+  lineage.addEdge({ source: 'A:1', target: 'B:1', fields: ['x'] });
+  lineage.addEdge({ source: 'A:1', target: 'C:1', fields: ['y'] });
+  lineage.addEdge({ source: 'B:1', target: 'D:1', fields: ['z'] });
+  lineage.addEdge({ source: 'B:1', target: 'A:1', fields: ['x'] });
+  // blank / non-string field means no field filter
+  assert.strictEqual(lineage.getImpact('A:1', { field: '   ' }).length, 4);
+  assert.strictEqual(lineage.getImpact('A:1', { field: 7 }).length, 4);
+  // field x: first hop A->B only, then downstream hops are unrestricted (B->D, B->A, A->B revisit skipped, A->C not reached)
+  const targets = lineage.getImpact('A:1', { field: 'x' }).map((e) => e.target).sort();
+  assert.deepStrictEqual(targets, ['A:1', 'B:1', 'D:1']);
+  assert.deepStrictEqual(lineage.getImpact('A:1', { field: 'nope' }), []);
+});
