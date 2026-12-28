@@ -14,3 +14,15 @@ test('agent ontology_upsert cannot set action-governed Claim fields and writes n
   }
   assert.ok(!onto.store.getObject('Claim', 'c9'));
 });
+
+test('agent ontology_upsert cannot set contradicts or flagReason and writes nothing', async () => {
+  const onto = new GnosisOntology();
+  const ctx = { user: { id: 'e1', roles: ['editor'] } };
+  for (const [field, value] of [['contradicts', ['c1']], ['flagReason', 'bogus']]) {
+    await assert.rejects(
+      callOntologyTool(onto, 'ontology_upsert', { type: 'Claim', object: { id: 'c8', text: 't', [field]: value } }, ctx),
+      /action-governed/
+    );
+  }
+  assert.ok(!onto.store.getObject('Claim', 'c8'));
+});
