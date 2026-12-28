@@ -66,6 +66,9 @@ test('agent reads: search, get, neighbours, paths, aggregate and lineage', async
   assert.ok(prov.provenance.some((e) => e.source === 'Claim.status'));
   assert.ok(lin.impact.some((e) => e.target === 'Metric:answer_confidence'));
   assert.ok(lin.impact.some((e) => e.target === 'Consumer:ontology-api'));
+  const linField = await call('ontology_lineage', { node: 'Claim.status', field: 'status' });
+  assert.ok(Array.isArray(linField.impact));
+  assert.ok(linField.impact.length <= lin.impact.length);
 });
 
 test('agent calls are checked: sign-in, argument schema, inherited property names, roles', async () => {

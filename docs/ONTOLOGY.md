@@ -217,7 +217,7 @@ agents never guess them. Arguments are checked against the schema before anythin
 | `ontology_neighbours` | yes | Directly linked objects |
 | `ontology_paths` | yes | Multi-hop link paths (at most 6 hops) |
 | `ontology_aggregate` | yes | A governed metric, grouped and filtered |
-| `ontology_lineage` | yes | Upstream and downstream (impact) of a lineage node |
+| `ontology_lineage` | yes | Upstream and downstream (impact) of a lineage node; optional `field` narrows impact to edges carrying that field |
 | `ontology_action` | no | Run a governed action; `dryRun: true` returns the plan only |
 | `ontology_upsert` | no | Create or replace an object (editor/admin) |
 | `ontology_link` | no | Create a typed link (editor/admin) |
