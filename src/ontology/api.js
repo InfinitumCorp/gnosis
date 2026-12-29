@@ -164,7 +164,13 @@ export async function callOntologyTool(onto, name, args = {}, context = {}) {
           const pk = onto.registry.objectTypes.get(args.type).primaryKey;
           if (typeof args.object[pk] !== 'string' || !ID_RE.test(args.object[pk])) throw fail(400, `${args.type}.${pk} must be 1-128 letters, digits or . _ : @ -`);
           const before = s.getObject(args.type, args.object[pk]);
-          const obj = onto.upsert(args.type, args.object);
+          let obj;
+          try { obj = onto.upsert(args.type, args.object); } catch (e) {
+            if (e instanceof Error && /action-governed/.test(e.message)) {
+              await onto.actions.record({ type: 'ONTOLOGY_WRITE_DENIED', tool: name, userId: user.id, reason: 'action-governed', targetType: args.type, primaryKey: args.object[pk] });
+            }
+            throw e;
+          }
           await onto.actions.record({ type: 'ONTOLOGY_WRITE', tool: name, targetType: args.type, primaryKey: obj[pk], userId: user.id, created: !before, beforeDigest: digest(before), afterDigest: digest(obj) });
           return { result: mask(args.type, obj), changed: true };
         }
