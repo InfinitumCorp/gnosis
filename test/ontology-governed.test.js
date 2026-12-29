@@ -131,3 +131,12 @@ test('verifiedAt and contradicts are also action-governed on create', () => {
   assert.throws(() => onto.upsert('Claim', { id: 'c9', text: 't', verifiedAt: '2026-01-01T00:00:00Z' }), /action-governed/);
   assert.throws(() => onto.upsert('Claim', { id: 'c9', text: 't', contradicts: ['c1'] }), /action-governed/);
 });
+
+test('verifiedAt cannot be forged through upsert and a rejected write leaves the claim unchanged', () => {
+  const onto = new GnosisOntology();
+  onto.upsert('Claim', { id: 'c9', text: 'DKIM signs headers' });
+  assert.throws(() => onto.upsert('Claim', { id: 'c9', text: 'DKIM signs headers', verifiedAt: '2026-01-01T00:00:00Z' }), /action-governed/);
+  const stored = onto.store.getObject('Claim', 'c9');
+  assert.equal(stored.status, 'unverified');
+  assert.equal(stored.verifiedAt, undefined);
+});
