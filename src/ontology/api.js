@@ -21,6 +21,9 @@ import { GnosisOntology } from './gnosis.js';
 import { canonical } from '../seal.js';
 import { maskObject, assertReadable, referencedColumns, metricColumns } from './policy.js';
 
+// Link types that may only be created by their governed action, never by a direct ontology_link call.
+const ACTION_GOVERNED_LINKS = { related_to: 'link_concept' };
+
 export const MAX_ONTOLOGY_BODY = 64 * 1024;
 const WRITE_ROLES = ['editor', 'admin'];
 const ID_RE = /^[A-Za-z0-9._:@-]{1,128}$/;
@@ -164,6 +167,10 @@ export async function callOntologyTool(onto, name, args = {}, context = {}) {
           const obj = onto.upsert(args.type, args.object);
           await onto.actions.record({ type: 'ONTOLOGY_WRITE', tool: name, targetType: args.type, primaryKey: obj[pk], userId: user.id, created: !before, beforeDigest: digest(before), afterDigest: digest(obj) });
           return { result: mask(args.type, obj), changed: true };
+        }
+        if (ACTION_GOVERNED_LINKS[args.linkType]) {
+          await onto.actions.record({ type: 'ONTOLOGY_WRITE_DENIED', tool: name, userId: user.id, reason: 'action-governed', linkType: args.linkType });
+          throw fail(403, `Policy denied: ${args.linkType} links change only through the ${ACTION_GOVERNED_LINKS[args.linkType]} action`);
         }
         const link = onto.link(args.linkType, args.sourceId, args.targetId);
         await onto.actions.record({ type: 'ONTOLOGY_LINK', tool: name, linkType: args.linkType, sourceId: args.sourceId, targetId: args.targetId, userId: user.id });
